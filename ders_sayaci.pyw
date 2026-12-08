@@ -142,6 +142,15 @@ def chime(name):
         pass
 
 
+def log_note(msg):
+    try:
+        os.makedirs(APP_DIR, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"\n[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {msg}")
+    except Exception:
+        pass
+
+
 def log_error(where):
     try:
         import traceback
@@ -1311,6 +1320,19 @@ class Api:
                     e.flash("Önce çalışacağın pencereye bir geç")
         return True
 
+    def drag(self, phase, dx=0, dy=0):
+        """Mini sayaç sürükleme: phase = start | move | end; dx, dy fiziksel piksel."""
+        try:
+            if phase == "start":
+                return self._gui.drag_start()
+            if phase == "move":
+                self._gui.drag_move(int(dx), int(dy))
+            elif phase == "end":
+                self._gui.drag_end()
+        except Exception:
+            log_error("drag")
+        return True
+
     def set(self, key, value):
         e = self._eng
         with e.lock:
@@ -1471,8 +1493,9 @@ def place_window(title, where="topright", pos=None):
         u = ctypes.windll.user32
         hwnd = find_window(title)
         if not hwnd:
-            log_error(f"place_window: pencere bulunamadı ({title})")
+            log_note(f"place_window: pencere bulunamadı ({title})")
             return
+        time.sleep(0.35)   # WinForms 'shown'dan hemen sonra kendi konumunu bir kez daha ayarlıyor; ondan sonra yerleştir
         work = wt.RECT()
         u.SystemParametersInfoW(0x30, 0, ctypes.byref(work), 0)      # SPI_GETWORKAREA (görev çubuğu hariç)
         wr = wt.RECT()
@@ -1506,6 +1529,19 @@ def window_pos(title):
     except Exception:
         log_error("window_pos")
     return None
+
+
+def move_window_to(title, x, y):
+    """Pencereyi fiziksel piksel konumuna taşır (boyut ve hep-üstte durumu korunur)."""
+    try:
+        u = ctypes.windll.user32
+        hwnd = find_window(title, tries=1)
+        if not hwnd:
+            return
+        u.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+        u.SetWindowPos(hwnd, wt.HWND(-1), int(x), int(y), 0, 0, 0x0001 | 0x0010)  # NOSIZE | NOACTIVATE
+    except Exception:
+        log_error("move_window_to")
 
 
 class Gui:
@@ -1553,6 +1589,7 @@ class Gui:
             mw, mh = MINI_SIZES.get(self.eng.d.get("mini_size", "m"), MINI_SIZES["m"])
             self.mini = self.wv.create_window(
                 self.MINI, url=UI_HTML, js_api=Api(self.eng, self, "mini"), width=mw, height=mh,
+                min_size=(200, 40),   # varsayılan en az 100 yükseklik mini sayacı uzatıyordu
                 frameless=True, on_top=True, easy_drag=False, resizable=False,
                 focus=False, background_color="#0e1116")
             w = self.mini
@@ -1570,6 +1607,23 @@ class Gui:
             except Exception:
                 log_error(f"gui: {getattr(fn, '__name__', fn)}")
         threading.Thread(target=run, daemon=True).start()
+
+    # ---- sürükleme: JS fareyi yakalar, konumu buradan Windows'a verir
+    def drag_start(self):
+        self._drag_from = window_pos(self.MINI)
+        return self._drag_from is not None
+
+    def drag_move(self, dx, dy):
+        if getattr(self, "_drag_from", None):
+            move_window_to(self.MINI, self._drag_from[0] + dx, self._drag_from[1] + dy)
+
+    def drag_end(self):
+        pos = window_pos(self.MINI)
+        if pos:
+            with self.eng.lock:
+                self.eng.d["mini_pos"] = pos
+                self.eng.save()
+        self._drag_from = None
 
     def close_mini(self):
         if self.mini:
@@ -1626,9 +1680,11 @@ def main():
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Samet.DersSayaci")
     except Exception:
         pass
+    log_note("başlatılıyor")
     global _mutex
     _mutex = kernel32.CreateMutexW(None, False, "DersSayaci_TekKopya")
     if ctypes.get_last_error() == 183:
+        log_note("zaten açık bir kopya var (mutex)")
         msgbox("Ders Sayacı zaten açık.")
         return
     try:
@@ -1660,4 +1716,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        log_error("main")
+        raise

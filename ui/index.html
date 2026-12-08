@@ -444,7 +444,7 @@ body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
 
 <!-- ================= MİNİ ================= -->
 <div class="mini hidden" id="miniView">
-  <div class="mtext pywebview-drag-region" title="Tutup sürükle">
+  <div class="mtext" id="mDrag" title="Tutup sürükle">
     <div class="digits" id="mBig">0:00:00</div>
     <div class="msub" id="mSub"></div>
   </div>
@@ -546,7 +546,7 @@ function renderMain(s) {
   for (let i = 0; i < Math.min(s.pomos, 24); i++) t.append(el("i"));
   if (!s.pomos) t.append(el("span", { class: "muted small", text: "Henüz yok" }));
   $("#camLine").textContent = !s.cam.on ? "kapalı" : s.cam.busy === "check" ? "kontrol ediliyor" :
-    s.cam.next != null ? `${Math.floor(s.cam.next / 60)}:${String(s.cam.next % 60).padStart(2, "0")} sonra kontrol` : "bekliyor";
+    s.cam.next != null ? (s.cam.next > 0 ? `${Math.floor(s.cam.next / 60)}:${String(s.cam.next % 60).padStart(2, "0")} sonra kontrol` : "çalışmaya başlayınca kontrol edecek") : "bekliyor";
   $("#phoneLine").textContent = s.phone.on ? s.phone.status : "kapalı";
   $("#camStatus").textContent = "Son kontrol: " + s.cam.status;
   $("#phoneStatus").textContent = "Durum: " + s.phone.status;
@@ -733,6 +733,29 @@ async function init() {
     $("#mRun").onclick = () => api.action("toggle_run").then(poll);
     $("#mAdd").onclick = () => api.action("add_page").then(poll);
     $("#mClose").onclick = () => api.action("mini_close");
+    // sürükleme: fareyi yakala, farkı (fiziksel piksel) Python'a gönder, o da pencereyi taşısın
+    const drag = $("#mDrag");
+    let start = null, pending = null, busy = false;
+    const flush = async () => {
+      if (busy || !pending) return;
+      busy = true; const d = pending; pending = null;
+      try { await api.drag("move", d[0], d[1]); } finally { busy = false; if (pending) flush(); }
+    };
+    drag.addEventListener("pointerdown", async e => {
+      if (e.button !== 0) return;
+      drag.setPointerCapture(e.pointerId);
+      start = { x: e.screenX, y: e.screenY };
+      await api.drag("start");
+    });
+    drag.addEventListener("pointermove", e => {
+      if (!start) return;
+      const r = window.devicePixelRatio || 1;
+      pending = [Math.round((e.screenX - start.x) * r), Math.round((e.screenY - start.y) * r)];
+      flush();
+    });
+    const end = e => { if (!start) return; start = null; try { drag.releasePointerCapture(e.pointerId); } catch (_) {} setTimeout(() => api.drag("end"), 120); };
+    drag.addEventListener("pointerup", end);
+    drag.addEventListener("pointercancel", end);
     $("#mSize").onclick = () => api.action("mini_size");
   }
   poll();
