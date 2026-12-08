@@ -1199,7 +1199,12 @@ class Api:
     def action(self, name, arg=None):
         e = self._eng
         if name == "mini":
-            self._gui.toggle_mini()
+            try:
+                self._gui.toggle_mini()
+            except Exception as ex:
+                log_error("mini sayaç")
+                with e.lock:
+                    e.flash(f"Mini sayaç açılamadı: {ex} (ayrıntı: hata.log)", 8)
             return True
         with e.lock:
             if name == "toggle_run":
@@ -1369,20 +1374,69 @@ class Api:
 
 
 # ----------------------------------------------------------------- pencereler (pywebview)
+def find_window(title, tries=40):
+    u = ctypes.windll.user32
+    u.FindWindowW.restype = wt.HWND
+    for _ in range(tries):
+        hwnd = u.FindWindowW(None, title)
+        if hwnd:
+            return hwnd
+        time.sleep(0.1)
+    return None
+
+
+def place_window(title, where="topright", pos=None):
+    """Pencereyi Windows'un çalışma alanına göre yerleştirir (ölçekleme %125/%150 olsa da doğru).
+    where: 'topright' | 'center' ; pos: kayıtlı [x, y] (fiziksel piksel) varsa oraya."""
+    try:
+        u = ctypes.windll.user32
+        hwnd = find_window(title)
+        if not hwnd:
+            log_error(f"place_window: pencere bulunamadı ({title})")
+            return
+        work = wt.RECT()
+        u.SystemParametersInfoW(0x30, 0, ctypes.byref(work), 0)      # SPI_GETWORKAREA (görev çubuğu hariç)
+        wr = wt.RECT()
+        u.GetWindowRect(hwnd, ctypes.byref(wr))
+        w, h = wr.right - wr.left, wr.bottom - wr.top
+        try:
+            m = int(24 * u.GetDpiForWindow(hwnd) / 96)
+        except Exception:
+            m = 24
+        if pos and work.left <= pos[0] <= work.right - 40 and work.top <= pos[1] <= work.bottom - 40:
+            x, y = pos
+        elif where == "center":
+            x, y = work.left + (work.right - work.left - w) // 2, work.top + (work.bottom - work.top) // 4
+        else:
+            x, y = work.right - w - m, work.top + m
+        u.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+        # HWND_TOPMOST, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+        u.SetWindowPos(hwnd, wt.HWND(-1), x, y, 0, 0, 0x0001 | 0x0010 | 0x0040)
+    except Exception:
+        log_error("place_window")
+
+
+def window_pos(title):
+    try:
+        hwnd = find_window(title, tries=1)
+        if hwnd:
+            r = wt.RECT()
+            ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(r))
+            return [r.left, r.top]
+    except Exception:
+        log_error("window_pos")
+    return None
+
+
 class Gui:
     TITLE = "Ders Sayacı"
+    MINI = "Ders Sayacı · mini"
+    ALERT = "Ders Sayacı · uyarı"
 
     def __init__(self, eng, webview):
         self.eng, self.wv = eng, webview
         self.main = self.mini = self.alertw = None
         self.wlock = threading.Lock()
-
-    def screen(self):
-        try:
-            s = self.wv.screens[0]
-            return s.width, s.height
-        except Exception:
-            return 1920, 1080
 
     def open_main(self):
         self.main = self.wv.create_window(
@@ -1391,6 +1445,7 @@ class Gui:
         self.main.events.closed += self.on_main_closed
 
     def on_main_closed(self):
+        self.remember_mini()
         for w in (self.mini, self.alertw):
             try:
                 if w:
@@ -1398,18 +1453,29 @@ class Gui:
             except Exception:
                 pass
 
+    def remember_mini(self):
+        if self.mini:
+            pos = window_pos(self.MINI)
+            if pos:
+                with self.eng.lock:
+                    self.eng.d["mini_pos"] = pos
+
     def toggle_mini(self):
         with self.wlock:
             if self.mini:
+                self.remember_mini()
                 w, self.mini = self.mini, None
                 w.destroy()
                 return
-            sw, _ = self.screen()
+            # konum vermiyoruz (ölçekli ekranlarda dışarı taşıyordu); açılınca place_window yerleştirir
             self.mini = self.wv.create_window(
-                "Ders Sayacı · mini", url=UI_HTML, js_api=Api(self.eng, self, "mini"), width=300, height=82,
-                x=sw - 330, y=40, frameless=True, on_top=True, easy_drag=True, resizable=False,
+                self.MINI, url=UI_HTML, js_api=Api(self.eng, self, "mini"), width=300, height=82,
+                frameless=True, on_top=True, easy_drag=True, resizable=False,
                 focus=False, background_color="#0e1116")
             w = self.mini
+            pos = self.eng.d.get("mini_pos")
+            w.events.shown += lambda: threading.Thread(target=place_window, args=(self.MINI, "topright", pos),
+                                                       daemon=True).start()
             w.events.closed += lambda: self._forget("mini", w)
 
     def _forget(self, attr, w):
@@ -1420,22 +1486,23 @@ class Gui:
         threading.Thread(target=self._sync_alert, daemon=True).start()
 
     def _sync_alert(self):
-        with self.wlock:
-            want = self.eng.alert is not None
-            if want and not self.alertw:
-                sw, sh = self.screen()
-                self.alertw = self.wv.create_window(
-                    "Ders Sayacı · uyarı", url=UI_HTML, js_api=Api(self.eng, self, "alert"), width=440, height=230,
-                    x=(sw - 440) // 2, y=sh // 4, frameless=True, on_top=True, easy_drag=True, resizable=False,
-                    focus=False, background_color="#0e1116")
-                w = self.alertw
-                w.events.closed += lambda: self._forget("alertw", w)
-            elif not want and self.alertw:
-                w, self.alertw = self.alertw, None
-                try:
+        try:
+            with self.wlock:
+                want = self.eng.alert is not None
+                if want and not self.alertw:
+                    self.alertw = self.wv.create_window(
+                        self.ALERT, url=UI_HTML, js_api=Api(self.eng, self, "alert"), width=440, height=230,
+                        frameless=True, on_top=True, easy_drag=True, resizable=False,
+                        focus=False, background_color="#0e1116")
+                    w = self.alertw
+                    w.events.shown += lambda: threading.Thread(target=place_window, args=(self.ALERT, "center"),
+                                                               daemon=True).start()
+                    w.events.closed += lambda: self._forget("alertw", w)
+                elif not want and self.alertw:
+                    w, self.alertw = self.alertw, None
                     w.destroy()
-                except Exception:
-                    pass
+        except Exception:
+            log_error("alert penceresi")
 
 
 def msgbox(text, title="Ders Sayacı"):
@@ -1463,6 +1530,13 @@ def main():
     except Exception:
         msgbox("Arayüz kütüphanesi (pywebview) kurulu değil.\nKurulum klasöründeki KUR.bat'ı çalıştır.")
         return
+    try:  # pywebview'in kendi hatalarını da günlüğe yaz
+        import logging
+        os.makedirs(APP_DIR, exist_ok=True)
+        logging.basicConfig(filename=LOG_FILE, level=logging.WARNING,
+                            format="[%(asctime)s] %(name)s: %(message)s")
+    except Exception:
+        pass
     eng = Engine()
     gui = Gui(eng, webview)
     eng.ui = gui
