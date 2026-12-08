@@ -17,7 +17,7 @@ Pomodoro gibi molalı modlarda da aynı mantık geçerli: 25 dakikalık odak, ge
   - **Özel:** kendi aralığın, mesela 50 dk odak ve 10 dk mola.
 - **Odak süresi sadece çalışırken ilerler.** Başka pencereye geçince, boşta kalınca ya da telefona bakınca bekler.
 - **Videoları kendisi anlar.** Çalıştığın sayfadan ses geliyorsa (ders videosu gibi) klavyeye dokunmasan da saymaya devam eder.
-- **Mini sayaç.** Ekranın köşesinde hep üstte duran küçük sayaç. Üstündeki **+ Ekle** tuşuyla, o an çalıştığın sayfayı tek tıkla listeye ekleyebilirsin.
+- **Mini sayaç.** Ekranın köşesinde hep üstte duran küçük sayaç. Üstündeki **+ Ekle** tuşuyla, o an çalıştığın sayfayı tek tıkla listeye ekleyebilirsin. Saat yazısından tutup istediğin yere sürükleyebilirsin; yeri hatırlanır. Üç boyutu var: küçük, orta, büyük.
 - **Kısayollar.** Çalıştığın sayfadayken `Ctrl+Alt+F8`'e basman yeterli.
 - **Kamera kontrolü (isteğe bağlı).** Ara ara birkaç saniye kameraya bakar. Elinde telefon görürse o anın süresini geri alır ve uyarır. Deftere eğilmek sorun değil.
 - **Telefon bağlantısı (isteğe bağlı).** Telefon USB kablosuyla bağlıyken kilidini açtığın an sayaç durur.
@@ -59,6 +59,7 @@ Arayüz Windows'un kendi Edge WebView2 motorunu kullanır. Windows 10 ve 11'de g
   | `Ctrl+Alt+F8` | Bu sayfayı / sekmeyi ekler veya çıkarır |
   | `Ctrl+Alt+F9` | Bu programın tamamını ekler veya çıkarır |
   | `Ctrl+Alt+F10` | Durdurur / devam ettirir |
+  | `Ctrl+Alt+F11` | Mini sayacı açar / kapatır |
 
 - **Listeden:** "Pencereler" sayfasında **Bu sayfa** ya da **Tüm uygulama**'ya tıkla.
 

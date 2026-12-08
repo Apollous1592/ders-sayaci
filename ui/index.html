@@ -187,14 +187,16 @@ code.addr { font: 12.5px Consolas, monospace; background: var(--ink-2); padding:
 
 /* ---------- mini sayaç */
 body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
-.mini { height: 100vh; display: flex; align-items: center; gap: 12px; padding: 0 14px; border: 1px solid var(--ink-3); border-left: 4px solid var(--accent); }
-.mini .digits { font-size: 30px; line-height: 1; }
-.mini .msub { color: var(--dim); font-size: 11.5px; line-height: 1.25; }
+/* mini sayaç boyutu pencere yüksekliğine göre ölçeklenir (vh) */
+.mini { height: 100vh; display: flex; align-items: center; gap: 3vh; padding: 0 0 0 0; border: 1px solid var(--ink-3); border-left: 4px solid var(--accent); }
+.mini .mtext { align-self: stretch; display: flex; flex-direction: column; justify-content: center; padding-left: 16vh; cursor: grab; }
+.mini .mtext:active { cursor: grabbing; }
+.mini .digits { font-size: 38vh; line-height: 1; }
+.mini .msub { color: var(--dim); font-size: max(10px, 14vh); line-height: 1.25; margin-top: 2vh; }
+@media (max-height: 70px) { .mini .msub { display: none; } }
 .mini .mtext { min-width: 0; flex: 1; }
 .mini .msub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mini .acts { display: flex; align-items: center; gap: 2px; }
-.mini .acts .ghost { opacity: 0; transition: opacity .15s; }
-.mini:hover .acts .ghost { opacity: 1; }
+.mini .acts { display: flex; align-items: center; gap: 1vh; padding-right: 8vh; }
 .addpage { border: 1px solid var(--lamp); background: none; color: var(--lamp); border-radius: 999px;
   padding: 4px 11px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
 .addpage:hover { background: color-mix(in srgb, var(--lamp) 14%, transparent); }
@@ -203,9 +205,11 @@ body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
 .addpage:disabled { opacity: .35; cursor: default; }
 .here { display: flex; align-items: center; gap: 10px; justify-content: center; margin-top: 4px; max-width: 560px; min-height: 30px; }
 .here .info { margin: 0; }
-.mini .acts .ghost { background: none; border: 0; color: var(--dim); padding: 5px; border-radius: 6px; }
+.mini .acts .ghost { background: none; border: 0; color: var(--dim); padding: 6vh; border-radius: 6px; display: grid; place-items: center; }
 .mini .acts .ghost:hover { color: var(--paper); background: var(--ink-3); }
-.mini .acts svg { width: 16px; height: 16px; }
+.mini .acts .ghost.close:hover { color: var(--coral); }
+.mini .acts svg { width: max(14px, 20vh); height: max(14px, 20vh); }
+.mini .addpage { font-size: max(11px, 15vh); padding: 3vh 4.5vh; margin-right: 2vh; }
 
 /* ---------- uyarı penceresi */
 .alert { height: 100vh; display: flex; flex-direction: column; padding: 22px 24px 18px; border: 1px solid var(--ink-3); border-top: 4px solid var(--coral); }
@@ -304,7 +308,8 @@ body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
         <div class="keys">
           <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F8</kbd> bu sayfayı ekle<br>
           <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F9</kbd> bu uygulamayı ekle<br>
-          <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> durdur / devam
+          <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> durdur / devam<br>
+          <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F11</kbd> mini sayaç
         </div>
       </aside>
     </section>
@@ -424,6 +429,10 @@ body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
         <div class="setting"><div>Dokunmazsan dur<div class="hint">Klavye ve fare bu kadar süre kullanılmazsa sayaç durur.</div></div><div><input class="field num" type="number" data-key="idle_min"><span class="unit">dk</span></div></div>
         <div class="setting"><div>Video oynarken dokunmasan da say<div class="hint">Çalıştığın programdan ses geliyorsa (ders videosu gibi) boşta sayılmaz. Video durunca normal kural geçerli. <span id="mediaStatus"></span></div></div>
           <label class="switch"><input type="checkbox" data-key="auto_video"><span></span></label></div>
+        <div class="setting"><div>Mini sayaç boyutu<div class="hint">Mini sayacı saat yazısından tutup istediğin yere sürükleyebilirsin; yeri hatırlanır. Aç/kapat: Ctrl+Alt+F11.</div></div>
+          <div class="seg" role="group" aria-label="Mini sayaç boyutu">
+            <button data-size="s">Küçük</button><button data-size="m">Orta</button><button data-size="l">Büyük</button>
+          </div></div>
         <div class="setting"><div>Günlük hedef</div><div><input class="field num" type="number" data-key="goal_h"><span class="unit">saat</span></div></div>
         <p class="note" style="margin-top:18px">Odak süresi sadece gerçekten çalışırken ilerler. Başka pencereye geçince, telefona bakınca ya da boşta kalınca bekler.</p>
         <p class="note">Verilerin: <code class="addr" id="dataPath"></code></p>
@@ -435,14 +444,15 @@ body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
 
 <!-- ================= MİNİ ================= -->
 <div class="mini hidden" id="miniView">
-  <div class="mtext">
+  <div class="mtext pywebview-drag-region" title="Tutup sürükle">
     <div class="digits" id="mBig">0:00:00</div>
     <div class="msub" id="mSub"></div>
   </div>
   <div class="acts">
     <button class="addpage" id="mAdd" title="Az önce çalıştığın sayfayı listeye ekle"></button>
     <button class="ghost" id="mRun" title="Durdur / devam"><svg class="ico" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg></button>
-    <button class="ghost" id="mClose" title="Mini sayacı kapat"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button class="ghost" id="mSize" title="Boyutu değiştir (küçük / orta / büyük)"><svg class="ico" viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg></button>
+    <button class="ghost close" id="mClose" title="Mini sayacı kapat"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </div>
 </div>
 
@@ -515,13 +525,14 @@ function renderMain(s) {
   // ana penceredeyken "info" boş olur; o zaman son çalıştığın sayfayı göster
   $("#info").textContent = s.info || (s.last ? `Son sayfa: ${s.last.exe} — ${s.last.title}` : "");
   renderAddBtn($("#addPage"), s, false);
-  $$(".seg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === s.mode));
+  $$(".seg button[data-mode]").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === s.mode));
   const modeOn = s.mode !== "serbest";
   $("#skipBtn").classList.toggle("hidden", !modeOn);
   $("#extBtn").classList.toggle("hidden", !modeOn || s.phase !== "work");
   $("#skipBtn").textContent = s.phase === "break" ? "Molayı atla" : "Molaya geç";
   $("#runBtn").textContent = s.running ? "Durdur" : "Devam et";
   $("#miniBtn").textContent = s.mini ? "Mini sayacı kapat" : "Mini sayaç";
+  $$("[data-size]").forEach(b => b.setAttribute("aria-pressed", b.dataset.size === s.mini_size));
   const dots = $("#cycleDots"); dots.innerHTML = "";
   if (s.mode === "pomodoro") {
     const k = s.cycle % s.every;
@@ -693,7 +704,8 @@ async function init() {
   if (view === "main") {
     buildTicks();
     $$(".rail button").forEach(b => b.addEventListener("click", () => go(b.dataset.page)));
-    $$(".seg button").forEach(b => b.addEventListener("click", () => api.set("mode", b.dataset.mode).then(poll)));
+    $$(".seg button[data-mode]").forEach(b => b.addEventListener("click", () => api.set("mode", b.dataset.mode).then(poll)));
+    $$("[data-size]").forEach(b => b.addEventListener("click", () => api.set("mini_size", b.dataset.size).then(poll)));
     $("#runBtn").onclick = () => api.action("toggle_run").then(poll);
     $("#skipBtn").onclick = () => api.action("skip").then(poll);
     $("#extBtn").onclick = () => api.action("extend").then(poll);
@@ -720,7 +732,8 @@ async function init() {
   } else if (view === "mini") {
     $("#mRun").onclick = () => api.action("toggle_run").then(poll);
     $("#mAdd").onclick = () => api.action("add_page").then(poll);
-    $("#mClose").onclick = () => api.action("mini");
+    $("#mClose").onclick = () => api.action("mini_close");
+    $("#mSize").onclick = () => api.action("mini_size");
   }
   poll();
   setInterval(poll, 500);

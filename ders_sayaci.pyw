@@ -50,7 +50,8 @@ DEFAULT = {"rules": [], "idle_min": 3, "goal_h": 4, "days": {},
            # modlar
            "mode": "serbest", "pomo_work": 25, "pomo_short": 5, "pomo_long": 15, "pomo_every": 4,
            "cust_work": 50, "cust_break": 10, "auto_next": True, "sound": True, "pomos": {},
-           "auto_video": True}
+           "auto_video": True, "mini_size": "m"}
+MINI_SIZES = {"s": (260, 60), "m": (300, 82), "l": (400, 110)}
 GUNLER = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
 
 
@@ -672,6 +673,7 @@ def hotkey_worker(q):
         user32.RegisterHotKey(None, 1, MOD, 0x77),  # F8
         user32.RegisterHotKey(None, 2, MOD, 0x78),  # F9
         user32.RegisterHotKey(None, 3, MOD, 0x79),  # F10
+        user32.RegisterHotKey(None, 4, MOD, 0x7A),  # F11 -> mini sayaç aç/kapat
     ])
     if not ok:
         q.put(("fail", 0))
@@ -687,7 +689,8 @@ RANGES = {"idle_min": (1, 60), "goal_h": (1, 16), "pomo_work": (5, 120), "pomo_s
           "pomo_long": (5, 60), "pomo_every": (2, 8), "cust_work": (5, 180), "cust_break": (1, 60),
           "cam_every": (1, 30), "cam_secs": (5, 60), "cam_tol": (1, 5), "cam_idx": (0, 4)}
 BOOLS = {"auto_next", "sound", "cam_on", "phone_on", "auto_video"}
-CHOICES = {"cam_mode": ("telefon", "aci"), "phone_mode": ("adb", "http"), "mode": ("serbest", "pomodoro", "ozel")}
+CHOICES = {"cam_mode": ("telefon", "aci"), "phone_mode": ("adb", "http"), "mode": ("serbest", "pomodoro", "ozel"),
+           "mini_size": ("s", "m", "l")}
 
 
 def fmt_clock(sec):
@@ -1136,6 +1139,9 @@ class Engine:
                 self.flash("Kısayol tuşları alınamadı (başka bir program kullanıyor olabilir)", 8)
             elif item[1] == 3:
                 self.toggle_run()
+            elif item[1] == 4:
+                if self.ui:
+                    threading.Thread(target=self.ui.toggle_mini, daemon=True).start()
             else:
                 fg = foreground()
                 if fg and fg[0] != MY_PID:
@@ -1237,7 +1243,7 @@ class Engine:
                     "base": self.d["cam_base"], "ready": cv2 is not None},
             "phone": {"on": self.d["phone_on"], "mode": self.d["phone_mode"], "status": self.phone_status},
             "alert": {k: v for k, v in self.alert.items() if k != "until"} if self.alert else None,
-            "mini": bool(self.ui and self.ui.mini),
+            "mini": bool(self.ui and self.ui.mini), "mini_size": self.d.get("mini_size", "m"),
             "last": self.last_page(),
         }
 
@@ -1257,6 +1263,18 @@ class Api:
 
     def action(self, name, arg=None):
         e = self._eng
+        if name == "mini_close":
+            self._gui.later(self._gui.close_mini)
+            return True
+        if name == "mini_size":
+            with e.lock:
+                order = ["s", "m", "l"]
+                cur = e.d.get("mini_size", "m")
+                nxt = arg if arg in order else order[(order.index(cur) + 1) % 3 if cur in order else 1]
+                e.d["mini_size"] = nxt
+                e.save()
+            self._gui.later(self._gui.resize_mini, nxt)
+            return nxt
         if name == "mini":
             try:
                 self._gui.toggle_mini()
@@ -1319,6 +1337,8 @@ class Api:
                 e.resize_phase()
             elif key == "cam_every":
                 e.next_check = time.monotonic() + value * 60
+            elif key == "mini_size" and self._gui:
+                self._gui.later(self._gui.resize_mini, value)
             elif key in ("phone_on", "phone_mode"):
                 if e.phone_screen:
                     e.phone_screen = False
@@ -1462,8 +1482,9 @@ def place_window(title, where="topright", pos=None):
             m = int(24 * u.GetDpiForWindow(hwnd) / 96)
         except Exception:
             m = 24
-        if pos and work.left <= pos[0] <= work.right - 40 and work.top <= pos[1] <= work.bottom - 40:
-            x, y = pos
+        if pos:   # kayıtlı/şu anki konum: ekran dışına taşmasın
+            x = min(max(pos[0], work.left), work.right - w)
+            y = min(max(pos[1], work.top), work.bottom - h)
         elif where == "center":
             x, y = work.left + (work.right - work.left - w) // 2, work.top + (work.bottom - work.top) // 4
         else:
@@ -1526,16 +1547,42 @@ class Gui:
                 w, self.mini = self.mini, None
                 w.destroy()
                 return
-            # konum vermiyoruz (ölçekli ekranlarda dışarı taşıyordu); açılınca place_window yerleştirir
+            # konum vermiyoruz (ölçekli ekranlarda dışarı taşıyordu); açılınca place_window yerleştirir.
+            # easy_drag kapalı: sadece .pywebview-drag-region olan yerden (saat yazısı) sürüklenir,
+            # tuşlara basınca sürükleme başlamaz.
+            mw, mh = MINI_SIZES.get(self.eng.d.get("mini_size", "m"), MINI_SIZES["m"])
             self.mini = self.wv.create_window(
-                self.MINI, url=UI_HTML, js_api=Api(self.eng, self, "mini"), width=300, height=82,
-                frameless=True, on_top=True, easy_drag=True, resizable=False,
+                self.MINI, url=UI_HTML, js_api=Api(self.eng, self, "mini"), width=mw, height=mh,
+                frameless=True, on_top=True, easy_drag=False, resizable=False,
                 focus=False, background_color="#0e1116")
             w = self.mini
             pos = self.eng.d.get("mini_pos")
             w.events.shown += lambda: threading.Thread(target=place_window, args=(self.MINI, "topright", pos),
                                                        daemon=True).start()
             w.events.closed += lambda: self._forget("mini", w)
+
+    def later(self, fn, *args):
+        """Pencere işlemlerini JS çağrısının dışında yap (kendi tuşundan kapatılan pencere takılmasın)."""
+        def run():
+            time.sleep(0.05)
+            try:
+                fn(*args)
+            except Exception:
+                log_error(f"gui: {getattr(fn, '__name__', fn)}")
+        threading.Thread(target=run, daemon=True).start()
+
+    def close_mini(self):
+        if self.mini:
+            self.toggle_mini()
+
+    def resize_mini(self, size):
+        with self.wlock:
+            if not self.mini:
+                return
+            mw, mh = MINI_SIZES[size]
+            pos = window_pos(self.MINI)
+            self.mini.resize(mw, mh)
+        place_window(self.MINI, "topright", pos)
 
     def _forget(self, attr, w):
         if getattr(self, attr) is w:
