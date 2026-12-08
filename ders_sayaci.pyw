@@ -1,15 +1,17 @@
 """
-Ders Sayacı — sadece "çalışma" olarak işaretlediğin pencerelerde süre sayar.
-İstersen kamerayla ara ara ekrana bakıp bakmadığını kontrol eder; telefona
-bakıyorsan sayacı durdurur ve uyarır.
+Ders Sayacı 2 — sadece "çalışma" olarak işaretlediğin pencerelerde süre sayar.
 
-Windows 10/11, Python 3.8+  ·  kamera için: pip install opencv-python
+Modlar: Serbest (sadece sayar) · Pomodoro (25/5, 4 turda bir uzun mola) · Özel (ör. 50/10)
+Odak süresi sadece gerçekten çalışırken ilerler: başka pencereye geçince, telefona bakınca
+ya da boşta kalınca durur.
+
+Windows 10/11 · Python 3.9+ · pip install pywebview opencv-python
 Veriler: %APPDATA%\\DersSayaci\\veri.json  (kamera görüntüsü hiçbir yere kaydedilmez)
 
 Kısayollar (hangi penceredeysen orada bas):
   Ctrl+Alt+F8  : bu sayfayı / sekmeyi çalışma listesine ekle-çıkar
   Ctrl+Alt+F9  : bu uygulamanın tamamını ekle-çıkar
-  Ctrl+Alt+F10 : mola ver / devam et
+  Ctrl+Alt+F10 : durdur / devam et
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -20,13 +22,11 @@ import queue
 import re
 import shutil
 import socket
-import subprocess
 import statistics
+import subprocess
 import sys
 import threading
 import time
-import tkinter as tk
-from tkinter import ttk, simpledialog, messagebox
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
@@ -40,15 +40,17 @@ BASE_DIR = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 MODEL = os.path.join(BASE_DIR, "face_detection_yunet_2023mar.onnx")
 OBJ_MODEL = os.path.join(BASE_DIR, "object_detection_nanodet_2022nov.onnx")
 ICON = os.path.join(BASE_DIR, "ders_sayaci.ico")
+UI_HTML = os.path.join(BASE_DIR, "ui", "index.html")
 APP_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "DersSayaci")
 DATA_FILE = os.path.join(APP_DIR, "veri.json")
+LOG_FILE = os.path.join(APP_DIR, "hata.log")
 DEFAULT = {"rules": [], "idle_min": 3, "goal_h": 4, "days": {},
            "cam_on": False, "cam_every": 3, "cam_secs": 20, "cam_tol": 3, "cam_idx": 0, "cam_base": None,
-           "cam_mode": "telefon", "phone_on": False, "phone_mode": "adb", "phone_port": 8765}
-CHK = {True: "☑", False: "☐"}
+           "cam_mode": "telefon", "phone_on": False, "phone_mode": "adb", "phone_port": 8765,
+           # modlar
+           "mode": "serbest", "pomo_work": 25, "pomo_short": 5, "pomo_long": 15, "pomo_every": 4,
+           "cust_work": 50, "cust_break": 10, "auto_next": True, "sound": True, "pomos": {}}
 GUNLER = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
-
-C_ON, C_OFF, C_IDLE, C_PAUSE, C_PHONE = "#1e9e4a", "#7f8c8d", "#d68910", "#34495e", "#c0392b"
 
 
 # ----------------------------------------------------------------- yardımcılar
@@ -124,6 +126,26 @@ def beep(ok=True):
     try:
         import winsound
         winsound.MessageBeep(0x40 if ok else 0x10)
+    except Exception:
+        pass
+
+
+def chime(name):
+    """Windows'un kendi sesleri: 'mola', 'odak', 'uyari'"""
+    alias = {"mola": "SystemAsterisk", "odak": "SystemExclamation", "uyari": "SystemHand"}.get(name, "SystemDefault")
+    try:
+        import winsound
+        winsound.PlaySound(alias, winsound.SND_ALIAS | winsound.SND_ASYNC)
+    except Exception:
+        pass
+
+
+def log_error(where):
+    try:
+        import traceback
+        os.makedirs(APP_DIR, exist_ok=True)
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(f"\n[{dt.datetime.now():%Y-%m-%d %H:%M:%S}] {where}\n{traceback.format_exc()}")
     except Exception:
         pass
 
@@ -617,258 +639,235 @@ def hotkey_worker(q):
             q.put(("hk", int(msg.wParam)))
 
 
-# ----------------------------------------------------------------- arayüz
-class App:
-    def __init__(self, root):
-        self.root = root
+
+# ----------------------------------------------------------------- motor (arayüzden bağımsız)
+RANGES = {"idle_min": (1, 60), "goal_h": (1, 16), "pomo_work": (5, 120), "pomo_short": (1, 30),
+          "pomo_long": (5, 60), "pomo_every": (2, 8), "cust_work": (5, 180), "cust_break": (1, 60),
+          "cam_every": (1, 30), "cam_secs": (5, 60), "cam_tol": (1, 5), "cam_idx": (0, 4)}
+BOOLS = {"auto_next", "sound", "cam_on", "phone_on"}
+CHOICES = {"cam_mode": ("telefon", "aci"), "phone_mode": ("adb", "http"), "mode": ("serbest", "pomodoro", "ozel")}
+
+
+def fmt_clock(sec):
+    """Geri sayım için mm:ss (saat varsa h:mm:ss)"""
+    sec = max(0, int(round(sec)))
+    return f"{sec // 3600}:{sec % 3600 // 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60:02d}:{sec % 60:02d}"
+
+
+class Engine:
+    """Bütün mantık burada; arayüz sadece state() okur ve eylem çağırır."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
         self.d = load_data()
+        self.q = queue.Queue()
+        self.ui = None                       # Gui: alert_changed(), toggle_mini()
         self.running = True
         self.counting = False
         self.session = 0.0
         self.last_t = time.monotonic()
         self.last_save = self.last_t
-        self.ticks = 0
         self.last_other = None
-        self.flash_msg, self.flash_until = "", 0.0
-        self.mini = None
-        self.win_rows = {}
-        self.q = queue.Queue()
-        # kamera durumu
-        self.cam_busy = None          # None | "check" | "watch" | "calib" | "test"
+        self.flash_msg, self.flash_until, self.flash_id = "", 0.0, 0
+        self.state_text, self.state_kind, self.info = "", "off", ""
+        # kamera
+        self.cam_busy = None
         self.distracted = False
+        self.distract_reason = ""
         self.check_snap = None
         self.watch_stop = threading.Event()
         self.next_check = self.last_t + self.d["cam_every"] * 60
-        self.alert = None
         self.cam_status = "Henüz kontrol yapılmadı"
+        # telefon
         self.phone_screen = False
         self.phone_since = 0.0
-        self.phone_status = "Henüz sinyal gelmedi"
+        self.phone_status = "kapalı"
         self.phone_srv = False
         self.adb_stop = None
-        self.start_phone_server()
+        # modlar
+        self.cycle = 0
+        self.phase = "work"
+        self.phase_long = False
+        self.reset_phase()
+        # uyarı
+        self.alert = None
+        self.alert_seq = 0
+        self.stop_ev = threading.Event()
         threading.Thread(target=hotkey_worker, args=(self.q,), daemon=True).start()
-        self._build()
-        root.protocol("WM_DELETE_WINDOW", self.on_close)
-        self.tick()
+        self.start_phone()
 
-    # ---------- kurulum
-    def _tree(self, parent, cols, height=12, expand=True):
-        fr = ttk.Frame(parent)
-        fr.pack(fill="both", expand=expand, pady=4)
-        tv = ttk.Treeview(fr, columns=[c[0] for c in cols], show="headings", height=height)
-        for key, head, width, anchor in cols:
-            tv.heading(key, text=head)
-            tv.column(key, width=width, anchor=anchor, stretch=(anchor == "w"))
-        sb = ttk.Scrollbar(fr, orient="vertical", command=tv.yview)
-        tv.configure(yscrollcommand=sb.set)
-        tv.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        return tv
+    # ---------- döngü
+    def start(self):
+        threading.Thread(target=self._loop, daemon=True).start()
 
-    def _spin(self, parent, row, text, var, lo, hi):
-        ttk.Label(parent, text=text).grid(row=row, column=0, sticky="w", pady=3)
-        ttk.Spinbox(parent, from_=lo, to=hi, width=5, textvariable=var).grid(row=row, column=1, sticky="w", padx=6)
+    def _loop(self):
+        while not self.stop_ev.wait(1.0):
+            with self.lock:
+                try:
+                    self.tick()
+                except Exception:
+                    log_error("tick")
 
-    def _build(self):
-        r = self.root
-        r.title("Ders Sayacı")
-        r.geometry("660x580")
-        r.minsize(520, 460)
-        if os.path.exists(ICON):
-            try:
-                r.iconbitmap(default=ICON)
-            except tk.TclError:
-                pass
-        st = ttk.Style()
-        try:
-            st.theme_use("vista")
-        except tk.TclError:
-            pass
-        st.configure("Treeview", rowheight=24)
+    def shutdown(self):
+        with self.lock:
+            self.stop_ev.set()
+            self.watch_stop.set()
+            if self.adb_stop is not None:
+                self.adb_stop.set()
+            self.save()
 
-        self.nb = ttk.Notebook(r)
-        self.nb.pack(fill="both", expand=True, padx=8, pady=8)
-        self.nb.bind("<<NotebookTabChanged>>", lambda e: self.on_tab())
-
-        # --- Sayaç
-        t1 = ttk.Frame(self.nb, padding=12)
-        self.nb.add(t1, text="  Sayaç  ")
-        ttk.Label(t1, text="Bugün çalışılan", font=("Segoe UI", 11)).pack()
-        self.lbl_time = tk.Label(t1, text="0:00:00", font=("Segoe UI", 44, "bold"))
-        self.lbl_time.pack()
-        self.lbl_state = tk.Label(t1, text="", font=("Segoe UI", 13, "bold"))
-        self.lbl_state.pack(pady=(2, 0))
-        self.lbl_win = ttk.Label(t1, text="", foreground="#666", wraplength=600, justify="center")
-        self.lbl_win.pack(pady=(2, 10))
-        self.pb = ttk.Progressbar(t1, length=440, maximum=100)
-        self.pb.pack()
-        self.lbl_goal = ttk.Label(t1, text="")
-        self.lbl_goal.pack(pady=(2, 6))
-        self.lbl_sess = ttk.Label(t1, text="")
-        self.lbl_sess.pack()
-        bf = ttk.Frame(t1)
-        bf.pack(pady=12)
-        self.btn_run = ttk.Button(bf, text="⏸  Mola ver", width=24, command=self.toggle_run)
-        self.btn_run.grid(row=0, column=0, padx=4, pady=3)
-        ttk.Button(bf, text="📌  Mini sayaç", width=24, command=self.toggle_mini).grid(row=0, column=1, padx=4, pady=3)
-        ttk.Button(bf, text="+  Son sayfayı ekle/çıkar", width=24,
-                   command=lambda: self.add_last(True)).grid(row=1, column=0, padx=4, pady=3)
-        ttk.Button(bf, text="+  Son uygulamayı ekle/çıkar", width=24,
-                   command=lambda: self.add_last(False)).grid(row=1, column=1, padx=4, pady=3)
-        ttk.Label(t1, foreground="#666", justify="center", text=(
-            "Hangi penceredeysen orada:\n"
-            "Ctrl+Alt+F8 → bu sayfa/sekme   ·   Ctrl+Alt+F9 → bu uygulamanın tamamı   ·   Ctrl+Alt+F10 → mola/devam"
-        )).pack(side="bottom")
-
-        # --- Pencereler
-        t2 = ttk.Frame(self.nb, padding=8)
-        self.nb.add(t2, text="  Açık pencereler  ")
-        ttk.Label(t2, foreground="#555", text=(
-            "Kutucuğa tıkla →  Sayfa: sadece bu sekme/dosya   ·   Uygulama: programın tamamı\n"
-            "Tarayıcıda sadece aktif sekme görünür; diğer sekme için o sekmeye geçip Ctrl+Alt+F8'e bas."
-        )).pack(anchor="w")
-        self.tv_win = self._tree(t2, [("page", "Sayfa", 60, "center"), ("app", "Uygulama", 80, "center"),
-                                      ("exe", "Program", 130, "center"), ("title", "Pencere başlığı", 340, "w")])
-        self.tv_win.bind("<Button-1>", self.on_win_click)
-        ttk.Button(t2, text="⟳  Yenile", command=self.refresh_windows).pack(anchor="e", pady=(4, 0))
-
-        # --- Kurallar
-        t3 = ttk.Frame(self.nb, padding=8)
-        self.nb.add(t3, text="  Çalışma listesi  ")
-        ttk.Label(t3, foreground="#555", text=(
-            "Çift tık: program / anahtar kelimeyi düzenle  (Program '*' = her uygulama, ör. başlıkta 'Anten' geçen her şey)\n"
-            "Video sütunu ☑: hiç dokunmasan da sayar (ders videosu izlerken boşta sayılmasın diye)."
-        )).pack(anchor="w")
-        self.tv_rules = self._tree(t3, [("video", "Video", 60, "center"), ("exe", "Program", 140, "center"),
-                                        ("kw", "Başlıkta geçen", 380, "w")])
-        self.tv_rules.bind("<Button-1>", self.on_rule_click)
-        self.tv_rules.bind("<Double-1>", self.on_rule_dbl)
-        bf3 = ttk.Frame(t3)
-        bf3.pack(fill="x", pady=(4, 0))
-        ttk.Button(bf3, text="+ Elle ekle", command=self.add_manual).pack(side="left")
-        ttk.Button(bf3, text="Seçiliyi sil", command=self.delete_rule).pack(side="left", padx=6)
-        self.idle_var = tk.IntVar(value=self.d["idle_min"])
-        self.goal_var = tk.IntVar(value=self.d["goal_h"])
-        ttk.Spinbox(bf3, from_=1, to=16, width=4, textvariable=self.goal_var).pack(side="right")
-        ttk.Label(bf3, text="   Günlük hedef (saat):").pack(side="right")
-        ttk.Spinbox(bf3, from_=1, to=60, width=4, textvariable=self.idle_var).pack(side="right")
-        ttk.Label(bf3, text="Şu kadar dk dokunmazsan dur:").pack(side="right")
-        self.idle_var.trace_add("write", lambda *a: self.save_settings())
-        self.goal_var.trace_add("write", lambda *a: self.save_settings())
-
-        # --- Kamera
-        t5 = ttk.Frame(self.nb, padding=12)
-        self.nb.add(t5, text="  Kamera  ")
-        self.cam_on_var = tk.BooleanVar(value=self.d["cam_on"])
-        ttk.Checkbutton(t5, text="Kamerayla kontrol et — telefona bakıyorsam sayacı durdur ve uyar",
-                        variable=self.cam_on_var, command=self.save_cam).pack(anchor="w")
-        self.cam_mode_var = tk.StringVar(value=self.d["cam_mode"])
-        mf = ttk.Frame(t5)
-        mf.pack(anchor="w", pady=(6, 0), padx=(20, 0))
-        ttk.Radiobutton(mf, text="Sadece elimde telefon görürse dur (defter/kâğıda eğilmek sorun değil) — önerilen",
-                        value="telefon", variable=self.cam_mode_var, command=self.save_cam).pack(anchor="w")
-        ttk.Radiobutton(mf, text="Ekrana bakmadığım her an dur (kafa açısı + telefon)",
-                        value="aci", variable=self.cam_mode_var, command=self.save_cam).pack(anchor="w")
-        if cv2 is None:
-            tk.Label(t5, fg=C_PHONE, justify="left", text=(
-                "OpenCV kurulu değil, kamera özelliği çalışmaz.\n"
-                "Kurulum dosyasını (KUR.bat) çalıştır ya da:  pip install opencv-python")).pack(anchor="w", pady=6)
-        elif not os.path.exists(MODEL):
-            tk.Label(t5, fg=C_PHONE, text=f"Yüz modeli bulunamadı: {MODEL}").pack(anchor="w", pady=6)
-        g = ttk.Frame(t5)
-        g.pack(anchor="w", pady=8)
-        self.cam_every_var = tk.IntVar(value=self.d["cam_every"])
-        self.cam_secs_var = tk.IntVar(value=self.d["cam_secs"])
-        self.cam_tol_var = tk.IntVar(value=self.d["cam_tol"])
-        self.cam_idx_var = tk.IntVar(value=self.d["cam_idx"])
-        self._spin(g, 0, "Kaç dakikada bir kontrol:", self.cam_every_var, 1, 30)
-        self._spin(g, 1, "Her kontrolde kaç saniye bak:", self.cam_secs_var, 5, 60)
-        self._spin(g, 2, "Tolerans (1 = çok sıkı, 5 = gevşek):", self.cam_tol_var, 1, 5)
-        self._spin(g, 3, "Kamera numarası (genelde 0):", self.cam_idx_var, 0, 4)
-        for v in (self.cam_every_var, self.cam_secs_var, self.cam_tol_var, self.cam_idx_var):
-            v.trace_add("write", lambda *a: self.save_cam())
-        cb = ttk.Frame(t5)
-        cb.pack(anchor="w", pady=4)
-        ttk.Button(cb, text="Kalibre et (2. mod için)", command=self.start_calib).grid(row=0, column=0, padx=(0, 6))
-        ttk.Button(cb, text="Canlı test", command=self.start_test).grid(row=0, column=1, padx=6)
-        ttk.Button(cb, text="Şimdi kontrol et", command=lambda: self.start_check(manual=True)).grid(row=0, column=2, padx=6)
-        self.lbl_calib = ttk.Label(t5, text="")
-        self.lbl_calib.pack(anchor="w", pady=(8, 0))
-        self.lbl_cam = ttk.Label(t5, text="", font=("Segoe UI", 10, "bold"))
-        self.lbl_cam.pack(anchor="w", pady=(2, 10))
-        ttk.Label(t5, foreground="#555", justify="left", wraplength=600, text=(
-            "Nasıl çalışır: sayaç sayarken her X dakikada bir kamera Y saniye açılır ve görüntüde elinde telefon "
-            "olup olmadığına bakar. Telefon görürse ya da masada kimse yoksa o kontrolün süresi geri alınır, sayaç "
-            "durur ve uyarı çıkar. Telefonu bırakınca kendiliğinden devam eder. Defter/kâğıda eğilmek sorun değil.\n\n"
-            "• ‘Canlı test’ ile dene: telefonu eline al, kırmızı kutuyla ‘telefon’ yazmalı. Turuncu kutu = emin değil.\n"
-            "• Telefonu kameranın görmediği yerde (masanın altında) tutarsan göremez. Daha sıkı istersen ikinci modu seç "
-            "(önce ‘Kalibre et’) ya da Telefon sekmesinden telefonun kendisini bağla.\n"
-            "• Hesap makinesi bazen telefon sanılabilir; testte görürsen söyle.\n"
-            "• Görüntü hiçbir yere kaydedilmez ve gönderilmez; sadece o an işlenip atılır. Kameranın ışığı kontrol "
-            "sırasında yanar."
-        )).pack(anchor="w")
-
-        # --- Telefon
-        t6 = ttk.Frame(self.nb, padding=12)
-        self.nb.add(t6, text="  Telefon  ")
-        self.phone_on_var = tk.BooleanVar(value=self.d["phone_on"])
-        ttk.Checkbutton(t6, text="Telefonumun kilidini açınca sayacı durdur (kilitleyince devam etsin)",
-                        variable=self.phone_on_var, command=self.save_phone).pack(anchor="w")
-        self.phone_mode_var = tk.StringVar(value=self.d["phone_mode"])
-        pm = ttk.Frame(t6)
-        pm.pack(anchor="w", padx=(20, 0), pady=(6, 0))
-        ttk.Radiobutton(pm, text="USB kablosuyla (telefona uygulama kurmaya gerek yok) — önerilen",
-                        value="adb", variable=self.phone_mode_var, command=self.save_phone).pack(anchor="w")
-        ttk.Radiobutton(pm, text="Wi-Fi üzerinden, MacroDroid uygulamasıyla",
-                        value="http", variable=self.phone_mode_var, command=self.save_phone).pack(anchor="w")
-        self.lbl_phone = ttk.Label(t6, text="", font=("Segoe UI", 10, "bold"), wraplength=610)
-        self.lbl_phone.pack(anchor="w", pady=(8, 6))
-        ttk.Label(t6, foreground="#333", justify="left", wraplength=610, text=(
-            "USB kurulumu (bir kere yapılır):\n"
-            "1) Telefonda: Ayarlar → Telefon hakkında → ‘Yapım numarası’na 7 kez dokun (Samsung'da ‘Yazılım bilgileri’ "
-            "altında). ‘Geliştirici oldunuz’ yazar.\n"
-            "2) Ayarlar → Geliştirici seçenekleri → ‘USB hata ayıklama’yı aç.\n"
-            "3) Kabloyu tak. Telefonda ‘USB hata ayıklamaya izin verilsin mi?’ çıkınca ‘Bu bilgisayara her zaman izin ver’i "
-            "işaretleyip ‘İzin ver’ de.\n"
-            "Yukarıda ‘bağlı ✔’ görünce hazır. Kablo takılıyken telefonun kilidini açınca sayaç durur."
-        )).pack(anchor="w")
-        ip, port = local_ip(), self.d["phone_port"]
-        ttk.Label(t6, foreground="#555", justify="left", wraplength=610, text=(
-            f"\nMacroDroid (Wi-Fi) kurulumu: iki makro yap. ‘Cihaz kilidi açıldı’ → HTTP İsteği (GET) "
-            f"http://{ip}:{port}/acik   ·   ‘Ekran kapalı’ → HTTP İsteği (GET) http://{ip}:{port}/kapali\n"
-            "Telefon ve bilgisayar aynı Wi-Fi'da olmalı; Windows Güvenlik Duvarı sorarsa ‘Özel ağlar’a izin ver.\n\n"
-            "Not: Phone Link telefonun ekran durumunu başka programlara vermediği için bu iki yoldan biri gerekiyor. "
-            "Kapanış sinyali 20 dk gelmezse sayaç kendiliğinden devam eder."
-        )).pack(anchor="w")
-
-        # --- İstatistik
-        t4 = ttk.Frame(self.nb, padding=8)
-        self.nb.add(t4, text="  İstatistik  ")
-        ttk.Label(t4, text="Bugün — neye ne kadar", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.tv_stats = self._tree(t4, [("name", "Kaynak", 420, "w"), ("time", "Süre", 110, "e")], height=8)
-        ttk.Label(t4, text="Son 7 gün", font=("Segoe UI", 10, "bold")).pack(anchor="w", pady=(8, 0))
-        self.lbl_week = tk.Label(t4, font=("Consolas", 11), justify="left", anchor="w")
-        self.lbl_week.pack(fill="x")
-        self.update_calib_label()
-
-    # ---------- kurallar
+    # ---------- yardımcılar
     @property
     def rules(self):
         return self.d["rules"]
 
+    def flash(self, msg, secs=3.5):
+        self.flash_msg, self.flash_until = msg, time.monotonic() + secs
+        self.flash_id += 1
+
+    def save(self):
+        self.last_save = time.monotonic()
+        try:
+            save_data(self.d)
+        except Exception as e:
+            self.flash(f"Kaydedilemedi: {e}", 6)
+
+    def today_total(self):
+        return sum(self.d["days"].get(day_key(), {}).values())
+
+    # ---------- uyarılar (ayrı, hep üstte duran küçük pencere)
+    def raise_alert(self, kind, title, text, buttons, auto_close=None):
+        self.alert_seq += 1
+        self.alert = {"id": self.alert_seq, "kind": kind, "title": title, "text": text,
+                      "buttons": buttons, "until": time.monotonic() + auto_close if auto_close else None}
+        if self.ui:
+            self.ui.alert_changed()
+
+    def clear_alert(self, kinds=None):
+        if self.alert and (kinds is None or self.alert["kind"] in kinds):
+            self.alert = None
+            if self.ui:
+                self.ui.alert_changed()
+
+    def alert_action(self, act):
+        if act == "skip":
+            self.skip()
+        elif act == "here":
+            self.resume_from_phone()
+        elif act == "extend":
+            self.extend()
+        elif act == "start":
+            self.running = True
+        self.clear_alert()
+
+    # ---------- modlar
+    def mode_on(self):
+        return self.d["mode"] in ("pomodoro", "ozel")
+
+    def work_len(self):
+        return 60 * (self.d["pomo_work"] if self.d["mode"] == "pomodoro" else self.d["cust_work"])
+
+    def break_len(self, long=False):
+        if self.d["mode"] == "pomodoro":
+            return 60 * (self.d["pomo_long"] if long else self.d["pomo_short"])
+        return 60 * self.d["cust_break"]
+
+    def reset_phase(self):
+        self.phase, self.phase_long = "work", False
+        self.phase_total = self.work_len()
+        self.phase_left = self.phase_total
+
+    def set_mode(self, m):
+        if m not in CHOICES["mode"]:
+            return
+        self.d["mode"] = m
+        self.cycle = 0
+        self.reset_phase()
+        self.clear_alert({"break", "work"})
+        self.flash({"serbest": "Serbest mod: sadece sayar",
+                    "pomodoro": f"Pomodoro: {self.d['pomo_work']} dk odak / {self.d['pomo_short']} dk mola",
+                    "ozel": f"Özel: {self.d['cust_work']} dk odak / {self.d['cust_break']} dk mola"}[m])
+        self.save()
+
+    def finish_work(self, skipped=False):
+        if not skipped:
+            pom = self.d.setdefault("pomos", {})
+            pom[day_key()] = pom.get(day_key(), 0) + 1
+        self.cycle += 1
+        long = self.d["mode"] == "pomodoro" and self.cycle % self.d["pomo_every"] == 0
+        self.phase, self.phase_long = "break", long
+        self.phase_total = self.phase_left = self.break_len(long)
+        mins = self.phase_total // 60
+        if skipped:
+            self.flash(f"Molaya geçildi ({mins} dk)")
+        else:
+            if self.d["sound"]:
+                chime("mola")
+            self.raise_alert("break", "☕ Mola zamanı!",
+                             f"{'Uzun mola' if long else 'Mola'}: {mins} dk. Kalk, su iç, gözlerini dinlendir.",
+                             [["Molayı atla", "skip"], ["Tamam", "dismiss"]], auto_close=25)
+        self.save()
+
+    def end_break(self, skipped=False):
+        self.phase, self.phase_long = "work", False
+        self.phase_total = self.phase_left = self.work_len()
+        mins = self.phase_total // 60
+        self.clear_alert({"break"})
+        if skipped:
+            self.flash(f"Odak başladı ({mins} dk)")
+            return
+        if self.d["sound"]:
+            chime("odak")
+        if self.d["auto_next"]:
+            self.raise_alert("work", "💪 Mola bitti", f"Sıradaki odak: {mins} dk. Hadi başlayalım!",
+                             [["Tamam", "dismiss"]], auto_close=15)
+        else:
+            self.running = False
+            self.raise_alert("work", "💪 Mola bitti", f"Sıradaki odak: {mins} dk. Hazır olunca başla.",
+                             [["Başla", "start"]])
+
+    def skip(self):
+        if not self.mode_on():
+            return
+        if self.phase == "work":
+            self.finish_work(skipped=True)
+        else:
+            self.end_break(skipped=True)
+
+    def extend(self, mins=5):
+        if self.mode_on():
+            self.phase_left += mins * 60
+            self.phase_total += mins * 60
+            self.flash(f"+{mins} dk eklendi")
+
+    def resize_phase(self):
+        """Süre ayarı değişince: geçen süreyi koru, kalanı yeni toplamdan hesapla."""
+        if not self.mode_on():
+            return
+        new_total = self.work_len() if self.phase == "work" else self.break_len(self.phase_long)
+        elapsed = self.phase_total - self.phase_left
+        self.phase_total = new_total
+        self.phase_left = max(1.0, new_total - elapsed)
+
+    def toggle_run(self):
+        self.running = not self.running
+        if not self.running and (self.distracted or self.phone_screen):
+            self.resume_from_phone()
+            self.running = False
+        if self.running:
+            self.clear_alert({"work"})
+        self.flash("Devam!" if self.running else "Durduruldu")
+
+    # ---------- kurallar
     def toggle_rule(self, exe, kw):
         for r in self.rules:
             if r["exe"] == exe and r["kw"].lower() == kw.lower():
                 self.rules.remove(r)
-                added = False
-                break
-        else:
-            self.rules.append({"exe": exe, "kw": kw, "video": False})
-            added = True
+                self.save()
+                return False
+        self.rules.append({"exe": exe, "kw": kw, "video": False})
         self.save()
-        self.refresh_rules()
-        return added
+        return True
 
     def toggle_target(self, exe, title, page):
         kw = clean_title(title) if page else ""
@@ -880,65 +879,31 @@ class App:
         self.flash(("✚ Eklendi: " if added else "✖ Çıkarıldı: ") + what)
         beep(added)
 
-    def add_last(self, page):
+    def last_page(self):
+        """Mini sayaçta / ana ekranda gösterilen 'son çalıştığın sayfa' bilgisi."""
         if not self.last_other:
-            self.flash("Önce çalışacağın pencereye bir geç, sonra buraya dön")
-            return
-        self.toggle_target(*self.last_other, page=page)
+            return None
+        exe, title = self.last_other
+        kw = clean_title(title)
+        r = match_rule(self.rules, exe, title)
+        exact = any(x["exe"] == exe and x["kw"] and x["kw"].lower() == kw.lower() for x in self.rules)
+        return {"exe": exe, "title": kw or title, "counted": r is not None, "exact": exact,
+                "by": rule_name(r) if r else None}
 
-    def add_manual(self):
-        exe = simpledialog.askstring("Program", "Program adı (ör. sumatrapdf.exe, opera.exe) ya da * (hepsi):",
-                                     parent=self.root)
-        if not exe:
+    def add_last_page(self):
+        lp = self.last_page()
+        if not lp:
+            self.flash("Önce çalışacağın sayfaya geç, sonra tuşa bas")
             return
-        kw = simpledialog.askstring("Anahtar kelime", "Başlıkta geçmesi gereken kelime (boş = programın tamamı):",
-                                    parent=self.root) or ""
-        self.rules.append({"exe": exe.strip().lower(), "kw": kw.strip(), "video": False})
-        self.save()
-        self.refresh_rules()
-
-    def delete_rule(self):
-        for iid in sorted(self.tv_rules.selection(), key=int, reverse=True):
-            del self.rules[int(iid)]
-        self.save()
-        self.refresh_rules()
-
-    def on_rule_click(self, e):
-        if self.tv_rules.identify_region(e.x, e.y) != "cell" or self.tv_rules.identify_column(e.x) != "#1":
+        if lp["counted"] and not lp["exact"]:
+            self.flash(f"Zaten sayılıyor ({lp['by']})")
             return
-        iid = self.tv_rules.identify_row(e.y)
-        if iid:
-            r = self.rules[int(iid)]
-            r["video"] = not r.get("video", False)
-            self.save()
-            self.refresh_rules()
-
-    def on_rule_dbl(self, e):
-        col, iid = self.tv_rules.identify_column(e.x), self.tv_rules.identify_row(e.y)
-        if not iid or col not in ("#2", "#3"):
-            return
-        r = self.rules[int(iid)]
-        if col == "#2":
-            v = simpledialog.askstring("Program", "Program adı (* = hepsi):", initialvalue=r["exe"], parent=self.root)
-            if v:
-                r["exe"] = v.strip().lower()
-        else:
-            v = simpledialog.askstring("Anahtar kelime", "Başlıkta geçen (boş = programın tamamı):",
-                                       initialvalue=r["kw"], parent=self.root)
-            if v is not None:
-                r["kw"] = v.strip()
-        self.save()
-        self.refresh_rules()
-
-    def save_settings(self):
-        try:
-            self.d["idle_min"] = max(1, int(self.idle_var.get()))
-            self.d["goal_h"] = max(1, int(self.goal_var.get()))
-        except (tk.TclError, ValueError):
-            return
-        self.save()
+        self.toggle_target(*self.last_other, page=True)
 
     # ---------- kamera
+    def cam_rule(self):
+        return (self.d["cam_base"], self.d["cam_tol"], self.d.get("cam_mode", "telefon"))
+
     def cam_ready(self):
         if cv2 is None:
             self.flash("Kamera için opencv kurulu değil (KUR.bat'ı çalıştır)", 6)
@@ -950,78 +915,6 @@ class App:
             self.flash("Kamera şu an meşgul, birkaç saniye sonra tekrar dene")
             return False
         return True
-
-    def save_cam(self):
-        try:
-            self.d["cam_on"] = bool(self.cam_on_var.get())
-            self.d["cam_mode"] = self.cam_mode_var.get()
-            new_every = min(30, max(1, int(self.cam_every_var.get())))
-            if new_every != self.d["cam_every"]:
-                self.next_check = time.monotonic() + new_every * 60
-            self.d["cam_every"] = new_every
-            self.d["cam_secs"] = min(60, max(5, int(self.cam_secs_var.get())))
-            self.d["cam_tol"] = min(5, max(1, int(self.cam_tol_var.get())))
-            self.d["cam_idx"] = min(4, max(0, int(self.cam_idx_var.get())))
-        except (tk.TclError, ValueError):
-            return
-        if self.d["cam_on"] and self.d["cam_mode"] == "aci" and not self.d["cam_base"]:
-            self.flash("İpucu: Kamera sekmesinde önce ‘Kalibre et’e bas", 6)
-        self.save()
-
-    def cam_rule(self):
-        return (self.d["cam_base"], self.d["cam_tol"], self.d.get("cam_mode", "telefon"))
-
-    def start_phone_server(self):
-        """Seçili moda göre telefon dinleyicisini başlatır/durdurur."""
-        if self.adb_stop is not None:
-            self.adb_stop.set()
-            self.adb_stop = None
-        if not self.d["phone_on"]:
-            return
-        if self.d["phone_mode"] == "adb":
-            self.adb_stop = threading.Event()
-            self.phone_status = "telefon aranıyor…"
-            threading.Thread(target=adb_poller, args=(self.q, self.adb_stop), daemon=True).start()
-        elif not self.phone_srv:
-            self.phone_srv = True
-            threading.Thread(target=phone_server, args=(self.q, self.d["phone_port"]), daemon=True).start()
-            self.phone_status = "Wi-Fi sinyali bekleniyor"
-
-    def save_phone(self):
-        self.d["phone_on"] = bool(self.phone_on_var.get())
-        self.d["phone_mode"] = self.phone_mode_var.get()
-        if self.phone_screen:
-            self.phone_screen = False
-            if not self.distracted:
-                self.close_alert()
-        self.start_phone_server()
-        if not self.d["phone_on"]:
-            self.phone_status = "kapalı"
-        self.save()
-
-    def handle_phone(self, on, src):
-        if not self.d["phone_on"] or src != self.d["phone_mode"]:
-            return
-        if src == "http":
-            now = dt.datetime.now().strftime("%H:%M:%S")
-            self.phone_status = f"{now} — telefon {'açık 📱' if on else 'kapalı ✔'}"
-        if on and not self.phone_screen:
-            self.phone_screen = True
-            self.phone_since = time.monotonic()
-            beep(False)
-            if self.running:
-                self.show_alert(phone=True)
-        elif not on and self.phone_screen:
-            self.phone_screen = False
-            if not self.distracted:
-                self.close_alert()
-            self.flash("Telefon kapandı, devam 💪")
-            beep(True)
-
-    def update_calib_label(self):
-        b = self.d.get("cam_base")
-        self.lbl_calib.config(text=(f"Kalibrasyon: tamam (aşağı={b[0]:.2f}, yana={b[1]:+.2f})" if b
-                                    else "Kalibrasyon: yapılmadı — varsayılan değerler kullanılıyor"))
 
     def _run_cam(self, kind, target, *args):
         self.cam_busy = kind
@@ -1040,17 +933,17 @@ class App:
         if not self.cam_ready():
             return
         day = self.d["days"].get(day_key(), {})
-        self.check_snap = (day_key(), dict(day), self.session)
+        self.check_snap = (day_key(), dict(day), self.session,
+                           self.phase_left if self.mode_on() and self.phase == "work" else None)
         self.next_check = time.monotonic() + self.d["cam_every"] * 60
         if manual:
             self.flash(f"📷 {self.d['cam_secs']} sn kontrol ediliyor…")
         self._run_cam("check", cam_check, self.d["cam_idx"], self.cam_rule(), self.d["cam_secs"])
 
     def revert_check(self):
-        """Dikkat dağınıkken sayılan kontrol süresini geri al."""
         if not self.check_snap:
             return 0.0
-        key, before, sess = self.check_snap
+        key, before, sess, pleft = self.check_snap
         self.check_snap = None
         day = self.d["days"].get(key, {})
         removed = 0.0
@@ -1063,55 +956,33 @@ class App:
                 else:
                     del day[k]
         self.session = max(0.0, self.session - removed)
+        if pleft is not None and self.mode_on() and self.phase == "work":
+            self.phase_left = min(self.phase_total, self.phase_left + removed)
         return removed
 
-    def show_alert(self, timeout=False, phone=False):
-        if self.alert is None:
-            a = tk.Toplevel(self.root)
-            a.title("Ders Sayacı")
-            a.attributes("-topmost", True)
-            a.configure(bg=C_PHONE)
-            a.resizable(False, False)
-            self.alert_lbl = tk.Label(a, bg=C_PHONE, fg="white", font=("Segoe UI", 14, "bold"), justify="center")
-            self.alert_lbl.pack(padx=30, pady=(20, 10))
-            ttk.Button(a, text="Buradayım, devam et", command=self.resume_from_phone).pack(pady=(0, 18))
-            a.protocol("WM_DELETE_WINDOW", self.resume_from_phone)
-            a.update_idletasks()
-            a.geometry(f"+{(a.winfo_screenwidth() - a.winfo_width()) // 2}+{a.winfo_screenheight() // 4}")
-            self.alert = a
-        if phone:
-            text = "📱  Telefon açık — sayaç durdu.\nTelefonu kilitleyince kendiliğinden devam eder."
-        else:
-            first = {"telefon": "📵  Telefonu bırak!\nElinde telefon gördüm, sayaç durdu.",
-                     "yok": "🪑  Masada değilsin, sayaç durdu.",
-                     }.get(getattr(self, "distract_reason", ""), "👀  Ekrana dön!\nEkrana bakmıyorsun, sayaç durdu.")
-            text = first + "\n" + ("Kamera kapandı — dönünce butona bas." if timeout
-                                    else "Telefonu bırakıp çalışmaya dönünce kendiliğinden devam eder.")
-        self.alert_lbl.config(text=text)
-        self.alert.lift()
-
-    def close_alert(self):
-        if self.alert is not None:
-            self.alert.destroy()
-            self.alert = None
+    def distraction_alert(self, timeout=False):
+        first = {"telefon": ("📵 Telefonu bırak!", "Elinde telefon gördüm, sayaç durdu."),
+                 "yok": ("🪑 Masada değilsin", "Sayaç durdu.")}.get(
+            self.distract_reason, ("👀 Ekrana dön!", "Ekrana bakmıyorsun, sayaç durdu."))
+        tail = "Kamera kapandı — dönünce butona bas." if timeout else "Çalışmaya dönünce kendiliğinden devam eder."
+        self.raise_alert("distracted", first[0], f"{first[1]} {tail}", [["Buradayım, devam", "here"]])
 
     def resume_from_phone(self):
         self.watch_stop.set()
         self.distracted = False
         self.phone_screen = False
-        self.close_alert()
+        self.clear_alert({"distracted", "phone"})
         self.next_check = time.monotonic() + self.d["cam_every"] * 60
-        self.flash("Devam! 💪")
 
     def handle_cam(self, kind, val):
-        if kind not in ("stopped",):
+        if kind != "stopped":
             self.cam_busy = None
         now = dt.datetime.now().strftime("%H:%M")
         if kind == "err":
             self.cam_status = f"{now} — {val}"
             self.flash(val, 8)
             if self.distracted:
-                self.show_alert(timeout=True)
+                self.distraction_alert(timeout=True)
         elif kind == "check":
             ok, total, why = val
             if total == 0:
@@ -1119,17 +990,16 @@ class App:
                 return
             frac = ok / total
             phone_frac = why.get("telefon", 0) / total
-            # telefon karelerin %30'unda görünse yeter (çoğu zaman kadrajın kenarında kalır)
             if frac < 0.5 or phone_frac >= 0.3:
                 removed = self.revert_check()
-                reason = "telefon" if phone_frac >= 0.3 else max(why, key=why.get)
-                self.distract_reason = reason
+                self.distract_reason = "telefon" if phone_frac >= 0.3 else max(why, key=why.get)
                 what = {"telefon": "telefon görüldü", "yok": "masada değildin",
-                        "bakmiyor": "ekrana bakmıyordun"}.get(reason, reason)
-                self.cam_status = f"{now} — {what} ✖  ({int(removed)} sn geri alındı)"
+                        "bakmiyor": "ekrana bakmıyordun"}.get(self.distract_reason, self.distract_reason)
+                self.cam_status = f"{now} — {what} ✖ ({int(removed)} sn geri alındı)"
                 self.distracted = True
-                beep(False)
-                self.show_alert()
+                if self.d["sound"]:
+                    chime("uyari")
+                self.distraction_alert()
                 self.watch_stop = threading.Event()
                 self._run_cam("watch", cam_watch, self.d["cam_idx"], self.cam_rule(), self.watch_stop)
             else:
@@ -1137,117 +1007,59 @@ class App:
                 self.cam_status = f"{now} — sorun yok ✔ (%{frac * 100:.0f})"
         elif kind == "back":
             self.distracted = False
-            self.close_alert()
+            self.clear_alert({"distracted"})
             self.next_check = time.monotonic() + self.d["cam_every"] * 60
             self.cam_status = f"{now} — geri döndün ✔"
             self.flash("Hoş geldin, sayaç devam ediyor 💪")
             beep(True)
         elif kind == "watch_timeout":
-            self.show_alert(timeout=True)
+            self.distraction_alert(timeout=True)
         elif kind == "stopped":
             self.cam_busy = None
         elif kind == "calib":
             self.d["cam_base"] = list(val)
             self.save()
-            self.update_calib_label()
             self.flash("Kalibrasyon tamam ✔")
             beep(True)
 
-    # ---------- listeler
-    def refresh_windows(self):
-        tv = self.tv_win
-        tv.delete(*tv.get_children())
-        self.win_rows.clear()
-        seen = set()
-        for exe, title in sorted(open_windows(), key=lambda x: (x[0], x[1].lower())):
-            if (exe, title) in seen:
-                continue
-            seen.add((exe, title))
-            tl = title.lower()
-            page_on = any(r["exe"] in (exe, "*") and r["kw"] and r["kw"].lower() in tl for r in self.rules)
-            app_on = any(r["exe"] == exe and not r["kw"] for r in self.rules)
-            iid = tv.insert("", "end", values=(CHK[page_on], CHK[app_on], exe, title))
-            self.win_rows[iid] = (exe, title)
-
-    def on_win_click(self, e):
-        if self.tv_win.identify_region(e.x, e.y) != "cell":
+    # ---------- telefon
+    def start_phone(self):
+        if self.adb_stop is not None:
+            self.adb_stop.set()
+            self.adb_stop = None
+        if not self.d["phone_on"]:
+            self.phone_status = "kapalı"
             return
-        col, iid = self.tv_win.identify_column(e.x), self.tv_win.identify_row(e.y)
-        if iid not in self.win_rows or col not in ("#1", "#2"):
+        if self.d["phone_mode"] == "adb":
+            self.adb_stop = threading.Event()
+            self.phone_status = "telefon aranıyor…"
+            threading.Thread(target=adb_poller, args=(self.q, self.adb_stop), daemon=True).start()
+        else:
+            if not self.phone_srv:
+                self.phone_srv = True
+                threading.Thread(target=phone_server, args=(self.q, self.d["phone_port"]), daemon=True).start()
+            self.phone_status = "Wi-Fi sinyali bekleniyor"
+
+    def handle_phone(self, on, src):
+        if not self.d["phone_on"] or src != self.d["phone_mode"]:
             return
-        exe, title = self.win_rows[iid]
-        self.toggle_target(exe, title, page=(col == "#1"))
-        self.refresh_windows()
+        if src == "http":
+            self.phone_status = f"{dt.datetime.now():%H:%M:%S} — telefon {'açık 📱' if on else 'kapalı ✔'}"
+        if on and not self.phone_screen:
+            self.phone_screen = True
+            self.phone_since = time.monotonic()
+            if self.d["sound"]:
+                chime("uyari")
+            if self.running and not (self.mode_on() and self.phase == "break"):
+                self.raise_alert("phone", "📱 Telefon açık", "Sayaç durdu. Telefonu kilitleyince kendiliğinden devam eder.",
+                                 [["Devam et", "here"]])
+        elif not on and self.phone_screen:
+            self.phone_screen = False
+            self.clear_alert({"phone"})
+            self.flash("Telefon kapandı, devam 💪")
+            beep(True)
 
-    def refresh_rules(self):
-        tv = self.tv_rules
-        tv.delete(*tv.get_children())
-        for i, r in enumerate(self.rules):
-            tv.insert("", "end", iid=str(i),
-                      values=(CHK[r.get("video", False)], r["exe"], r["kw"] or "— (uygulamanın tamamı)"))
-
-    def refresh_stats(self):
-        day = self.d["days"].get(day_key(), {})
-        tv = self.tv_stats
-        tv.delete(*tv.get_children())
-        for name, s in sorted(day.items(), key=lambda x: -x[1]):
-            tv.insert("", "end", values=(name, fmt(s)))
-        goal = self.d["goal_h"] * 3600
-        lines = []
-        for i in range(6, -1, -1):
-            d = dt.date.today() - dt.timedelta(days=i)
-            tot = sum(self.d["days"].get(day_key(d), {}).values())
-            n = min(20, int(round(20 * tot / goal))) if goal else 0
-            lines.append(f"{GUNLER[d.weekday()]} {d:%d.%m}  {'█' * n}{'░' * (20 - n)}  {fmt_short(tot)}")
-        self.lbl_week.config(text="\n".join(lines))
-
-    def on_tab(self):
-        name = self.nb.tab(self.nb.select(), "text").strip()
-        if name == "Açık pencereler":
-            self.refresh_windows()
-        elif name == "Çalışma listesi":
-            self.refresh_rules()
-        elif name == "İstatistik":
-            self.refresh_stats()
-
-    # ---------- mola / mini
-    def toggle_run(self):
-        self.running = not self.running
-        self.btn_run.config(text="⏸  Mola ver" if self.running else "▶  Devam et")
-        if not self.running and self.distracted:
-            self.resume_from_phone()
-            self.running = False
-        self.flash("Devam!" if self.running else "Mola — sayaç durdu")
-
-    def toggle_mini(self):
-        if self.mini:
-            self.mini.destroy()
-            self.mini = None
-            return
-        m = tk.Toplevel(self.root)
-        m.overrideredirect(True)
-        m.attributes("-topmost", True)
-        m.attributes("-alpha", 0.92)
-        m.geometry(f"170x46+{self.root.winfo_screenwidth() - 200}+40")
-        self.mini_lbl = tk.Label(m, text="", font=("Segoe UI", 18, "bold"), fg="white", bg=C_OFF, cursor="fleur")
-        self.mini_lbl.pack(fill="both", expand=True)
-
-        def start(e):
-            m._dx, m._dy = e.x, e.y
-
-        def move(e):
-            m.geometry(f"+{e.x_root - m._dx}+{e.y_root - m._dy}")
-
-        self.mini_lbl.bind("<ButtonPress-1>", start)
-        self.mini_lbl.bind("<B1-Motion>", move)
-        self.mini_lbl.bind("<Double-1>", lambda e: self.toggle_mini())
-        self.mini_lbl.bind("<Button-3>", lambda e: self.toggle_run())
-        self.mini = m
-
-    def flash(self, msg, secs=3.5):
-        self.flash_msg, self.flash_until = msg, time.monotonic() + secs
-
-    # ---------- ana döngü
+    # ---------- kuyruk + tick
     def process_queue(self):
         while True:
             try:
@@ -1277,7 +1089,6 @@ class App:
         now = time.monotonic()
         step = min(now - self.last_t, 5.0)
         self.last_t = now
-        self.ticks += 1
         self.process_queue()
 
         fg = foreground()
@@ -1286,82 +1097,352 @@ class App:
         today = day_key()
         self.counting = False
         info = ""
+        on_break = self.mode_on() and self.phase == "break"
         if not self.running:
-            state, color = "⏸  Mola", C_PAUSE
+            waiting = self.alert is not None and self.alert["kind"] == "work"
+            text, kind = ("Başlamak için Devam'a bas" if waiting else "Durduruldu"), "pause"
+        elif on_break:
+            self.phase_left -= step
+            text, kind = ("Uzun mola" if self.phase_long else "Mola") + " — dinlen", "break"
+            if self.phase_left <= 0:
+                self.end_break()
         elif self.phone_screen and self.d["phone_on"]:
-            state, color = "📱  Telefon açık — durdu", C_PHONE
-            if self.d["phone_mode"] == "http" and now - self.phone_since > 20 * 60:   # 'kapalı' sinyali kaçtıysa
+            text, kind = "Telefon açık — durdu", "phone"
+            if self.d["phone_mode"] == "http" and now - self.phone_since > 20 * 60:
                 self.phone_screen = False
-                self.close_alert()
+                self.clear_alert({"phone"})
         elif self.distracted:
-            state, color = {"telefon": "📵  Telefon görüldü — durdu", "yok": "🪑  Masada değilsin — durdu"}.get(
-                getattr(self, "distract_reason", ""), "👀  Ekrana bakmıyorsun — durdu"), C_PHONE
+            text, kind = {"telefon": "Telefon görüldü — durdu", "yok": "Masada değilsin — durdu"}.get(
+                self.distract_reason, "Ekrana bakmıyorsun — durdu"), "phone"
         elif fg is None:
-            state, color = "⏹  Aktif pencere yok", C_OFF
+            text, kind = "Aktif pencere yok", "off"
         elif fg[0] == MY_PID:
-            state, color = "⏹  Sayaç penceresi (sayılmıyor)", C_OFF
+            text, kind = "Sayaç penceresi (sayılmıyor)", "off"
         else:
-            info = f"{fg[1]}  —  {fg[2]}"
+            info = f"{fg[1]} — {fg[2]}"
             r = match_rule(self.rules, fg[1], fg[2])
             if r is None:
-                state, color = "⏹  Çalışma sayfası değil", C_OFF
+                text, kind = "Çalışma sayfası değil", "off"
             elif idle_seconds() > self.d["idle_min"] * 60 and not r.get("video"):
-                state, color = f"💤  {self.d['idle_min']} dk'dır dokunmadın — durdu", C_IDLE
+                text, kind = f"{self.d['idle_min']} dk'dır dokunmadın — durdu", "idle"
             else:
                 day = self.d["days"].setdefault(today, {})
                 key = rule_name(r)
                 day[key] = day.get(key, 0.0) + step
                 self.session += step
                 self.counting = True
-                state, color = "●  Sayıyor", C_ON
+                text, kind = "Sayıyor", "on"
+                if self.mode_on() and self.phase == "work":
+                    self.phase_left -= step
+                    if self.phase_left <= 0:
+                        self.finish_work()
+        self.state_text, self.state_kind, self.info = text, kind, info
 
-        # kamera zamanlayıcısı: sadece sayarken kontrol et
-        cam_txt = ""
-        if self.d["cam_on"] and cv2 is not None:
-            if self.cam_busy == "check":
-                cam_txt = "  ·  📷 kontrol ediliyor…"
-            elif not self.distracted and not self.cam_busy:
-                left = self.next_check - now
-                if self.counting and left <= 0:
-                    self.start_check()
-                    cam_txt = "  ·  📷 kontrol ediliyor…"
-                else:
-                    cam_txt = f"  ·  📷 sonraki kontrol {max(0, int(left)) // 60}:{max(0, int(left)) % 60:02d}"
+        # kamera zamanlayıcısı: sadece sayarken
+        if (self.d["cam_on"] and cv2 is not None and not self.distracted and not self.cam_busy
+                and self.counting and now >= self.next_check):
+            self.start_check()
 
-        total = sum(self.d["days"].get(today, {}).values())
-        goal = self.d["goal_h"] * 3600
-        self.lbl_time.config(text=fmt(total), fg=color if self.counting else "#222")
-        self.lbl_state.config(text=state, fg=color)
-        self.lbl_win.config(text=self.flash_msg if now < self.flash_until else info)
-        self.pb["value"] = min(100, 100 * total / goal)
-        self.lbl_goal.config(text=f"Hedef {self.d['goal_h']} saat  ·  %{int(100 * total / goal)}"
-                                  + ("  🎉" if total >= goal else ""))
-        self.lbl_sess.config(text=f"Bu oturum: {fmt(self.session)}{cam_txt}")
-        self.lbl_cam.config(text=f"Son kontrol: {self.cam_status}")
-        self.lbl_phone.config(text=f"Durum: {self.phone_status}")
-        self.root.title(f"{'● ' if self.counting else ''}{fmt(total)} — Ders Sayacı")
-        if self.mini:
-            self.mini_lbl.config(text=("● " if self.counting else "") + fmt(total), bg=color)
-
-        if self.ticks % 5 == 0 and self.nb.tab(self.nb.select(), "text").strip() == "İstatistik":
-            self.refresh_stats()
+        if self.alert and self.alert["until"] and now > self.alert["until"]:
+            self.clear_alert()
         if now - self.last_save > 15:
             self.save()
-        self.root.after(1000, self.tick)
 
-    def save(self):
-        self.last_save = time.monotonic()
+    # ---------- arayüz için veri
+    def snapshot(self):
+        now = time.monotonic()
+        total = self.today_total()
+        goal = self.d["goal_h"] * 3600
+        mode_on = self.mode_on()
+        if mode_on:
+            big = fmt_clock(self.phase_left)
+            pct = 1 - self.phase_left / self.phase_total if self.phase_total else 0
+            if self.phase == "work":
+                every = self.d["pomo_every"] if self.d["mode"] == "pomodoro" else 0
+                sub = f"Odak {self.cycle % every + 1}/{every}" if every else f"Odak, {self.cycle + 1}. tur"
+            else:
+                sub = "Uzun mola" if self.phase_long else "Mola"
+        else:
+            big, pct, sub = fmt(total), min(1.0, total / goal), "Bugün"
+        cam_next = None
+        if self.d["cam_on"] and not self.cam_busy and not self.distracted:
+            cam_next = max(0, int(self.next_check - now))
+        return {
+            "big": big, "sub": sub, "pct": pct, "mode": self.d["mode"], "phase": self.phase if mode_on else None,
+            "cycle": self.cycle, "every": self.d["pomo_every"],
+            "state": self.state_text, "kind": self.state_kind, "counting": self.counting, "running": self.running,
+            "info": self.info, "flash": self.flash_msg if now < self.flash_until else "", "flash_id": self.flash_id,
+            "today": fmt(total), "today_sec": total, "goal_h": self.d["goal_h"], "goal_pct": min(1.0, total / goal),
+            "session": fmt(self.session), "pomos": self.d.get("pomos", {}).get(day_key(), 0),
+            "cam": {"on": self.d["cam_on"], "busy": self.cam_busy, "status": self.cam_status, "next": cam_next,
+                    "base": self.d["cam_base"], "ready": cv2 is not None},
+            "phone": {"on": self.d["phone_on"], "mode": self.d["phone_mode"], "status": self.phone_status},
+            "alert": {k: v for k, v in self.alert.items() if k != "until"} if self.alert else None,
+            "mini": bool(self.ui and self.ui.mini),
+            "last": self.last_page(),
+        }
+
+
+class Api:
+    """JavaScript'ten çağrılan köprü (window.pywebview.api.*)."""
+
+    def __init__(self, eng, gui, view):
+        self._eng, self._gui, self._view = eng, gui, view
+
+    def view(self):
+        return self._view
+
+    def state(self):
+        with self._eng.lock:
+            return self._eng.snapshot()
+
+    def action(self, name, arg=None):
+        e = self._eng
+        if name == "mini":
+            self._gui.toggle_mini()
+            return True
+        with e.lock:
+            if name == "toggle_run":
+                e.toggle_run()
+            elif name == "skip":
+                e.skip()
+            elif name == "extend":
+                e.extend()
+            elif name == "reset":
+                e.cycle = 0
+                e.reset_phase()
+                e.flash("Tur sıfırlandı")
+            elif name == "alert":
+                e.alert_action(arg)
+            elif name == "cam_calib":
+                e.start_calib()
+            elif name == "cam_test":
+                e.start_test()
+            elif name == "cam_check":
+                e.start_check(manual=True)
+            elif name == "add_page":
+                e.add_last_page()
+            elif name == "add_last":
+                if e.last_other:
+                    e.toggle_target(*e.last_other, page=bool(arg))
+                else:
+                    e.flash("Önce çalışacağın pencereye bir geç")
+        return True
+
+    def set(self, key, value):
+        e = self._eng
+        with e.lock:
+            d = e.d
+            if key in RANGES:
+                lo, hi = RANGES[key]
+                try:
+                    value = min(hi, max(lo, int(float(value))))
+                except (TypeError, ValueError):
+                    return d[key]
+            elif key in BOOLS:
+                value = bool(value)
+            elif key in CHOICES:
+                if value not in CHOICES[key]:
+                    return d[key]
+            else:
+                return None
+            if key == "mode":
+                e.set_mode(value)
+                return value
+            old = d[key]
+            d[key] = value
+            if key in ("pomo_work", "pomo_short", "pomo_long", "cust_work", "cust_break") and old != value:
+                e.resize_phase()
+            elif key == "cam_every":
+                e.next_check = time.monotonic() + value * 60
+            elif key in ("phone_on", "phone_mode"):
+                if e.phone_screen:
+                    e.phone_screen = False
+                    e.clear_alert({"phone"})
+                e.start_phone()
+            elif key == "cam_on" and value and d["cam_mode"] == "aci" and not d["cam_base"]:
+                e.flash("İpucu: bu mod için önce ‘Kalibre et’e bas", 6)
+            e.save()
+            return value
+
+    def settings(self):
+        with self._eng.lock:
+            keys = list(RANGES) + list(BOOLS) + list(CHOICES)
+            out = {k: self._eng.d[k] for k in keys}
+            out.update(ip=local_ip(), port=self._eng.d["phone_port"], data=DATA_FILE,
+                       cam_ready=cv2 is not None, obj_model=os.path.exists(OBJ_MODEL))
+            return out
+
+    # ---- pencereler & kurallar
+    def windows(self):
+        rows, seen = [], set()
         try:
-            save_data(self.d)
-        except Exception as e:
-            self.flash(f"Kaydedilemedi: {e}", 6)
+            wins = open_windows()
+        except Exception:
+            log_error("open_windows")
+            wins = []
+        with self._eng.lock:
+            rules = list(self._eng.rules)
+        for exe, title in sorted(wins, key=lambda x: (x[0], x[1].lower())):
+            if (exe, title) in seen:
+                continue
+            seen.add((exe, title))
+            tl = title.lower()
+            rows.append({"exe": exe, "title": title,
+                         "page": any(r["exe"] in (exe, "*") and r["kw"] and r["kw"].lower() in tl for r in rules),
+                         "app": any(r["exe"] == exe and not r["kw"] for r in rules)})
+        return rows
 
-    def on_close(self):
-        self.watch_stop.set()
-        if self.adb_stop is not None:
-            self.adb_stop.set()
-        self.save()
-        self.root.destroy()
+    def toggle_window(self, exe, title, page):
+        with self._eng.lock:
+            self._eng.toggle_target(exe, title, bool(page))
+        return True
+
+    def rules(self):
+        with self._eng.lock:
+            return [dict(r, name=rule_name(r)) for r in self._eng.rules]
+
+    def rule_set(self, i, field, value):
+        e = self._eng
+        with e.lock:
+            if not 0 <= i < len(e.rules):
+                return False
+            r = e.rules[i]
+            if field == "video":
+                r["video"] = bool(value)
+            elif field == "exe":
+                v = str(value).strip().lower()
+                if not v:
+                    return False
+                r["exe"] = v
+            elif field == "kw":
+                r["kw"] = str(value).strip()
+            e.save()
+            return True
+
+    def rule_del(self, i):
+        e = self._eng
+        with e.lock:
+            if 0 <= i < len(e.rules):
+                del e.rules[i]
+                e.save()
+        return True
+
+    def rule_add(self, exe, kw):
+        e = self._eng
+        exe = str(exe).strip().lower()
+        if not exe:
+            return False
+        with e.lock:
+            e.rules.append({"exe": exe, "kw": str(kw).strip(), "video": False})
+            e.save()
+        return True
+
+    # ---- istatistik
+    def stats(self):
+        e = self._eng
+        with e.lock:
+            days = e.d["days"]
+            today = days.get(day_key(), {})
+            week = []
+            for i in range(6, -1, -1):
+                d = dt.date.today() - dt.timedelta(days=i)
+                tot = sum(days.get(day_key(d), {}).values())
+                week.append({"label": GUNLER[d.weekday()], "date": f"{d:%d.%m}", "sec": tot,
+                             "pomos": e.d.get("pomos", {}).get(day_key(d), 0), "today": i == 0})
+            # seri: hedefe ulaşılan ardışık gün sayısı (bugün dahil, bugün henüz değilse dünden say)
+            goal = e.d["goal_h"] * 3600
+            streak, i = 0, 0
+            if sum(today.values()) < goal:
+                i = 1
+            while True:
+                d = dt.date.today() - dt.timedelta(days=i)
+                if sum(days.get(day_key(d), {}).values()) >= goal:
+                    streak += 1
+                    i += 1
+                else:
+                    break
+            return {"today": sorted(({"name": k, "sec": v} for k, v in today.items()), key=lambda x: -x["sec"]),
+                    "week": week, "goal_sec": goal, "streak": streak,
+                    "week_total": sum(w["sec"] for w in week),
+                    "pomos_today": e.d.get("pomos", {}).get(day_key(), 0)}
+
+
+# ----------------------------------------------------------------- pencereler (pywebview)
+class Gui:
+    TITLE = "Ders Sayacı"
+
+    def __init__(self, eng, webview):
+        self.eng, self.wv = eng, webview
+        self.main = self.mini = self.alertw = None
+        self.wlock = threading.Lock()
+
+    def screen(self):
+        try:
+            s = self.wv.screens[0]
+            return s.width, s.height
+        except Exception:
+            return 1920, 1080
+
+    def open_main(self):
+        self.main = self.wv.create_window(
+            self.TITLE, url=UI_HTML, js_api=Api(self.eng, self, "main"), width=1000, height=700,
+            min_size=(820, 600), background_color="#0e1116")
+        self.main.events.closed += self.on_main_closed
+
+    def on_main_closed(self):
+        for w in (self.mini, self.alertw):
+            try:
+                if w:
+                    w.destroy()
+            except Exception:
+                pass
+
+    def toggle_mini(self):
+        with self.wlock:
+            if self.mini:
+                w, self.mini = self.mini, None
+                w.destroy()
+                return
+            sw, _ = self.screen()
+            self.mini = self.wv.create_window(
+                "Ders Sayacı · mini", url=UI_HTML, js_api=Api(self.eng, self, "mini"), width=300, height=82,
+                x=sw - 330, y=40, frameless=True, on_top=True, easy_drag=True, resizable=False,
+                focus=False, background_color="#0e1116")
+            w = self.mini
+            w.events.closed += lambda: self._forget("mini", w)
+
+    def _forget(self, attr, w):
+        if getattr(self, attr) is w:
+            setattr(self, attr, None)
+
+    def alert_changed(self):
+        threading.Thread(target=self._sync_alert, daemon=True).start()
+
+    def _sync_alert(self):
+        with self.wlock:
+            want = self.eng.alert is not None
+            if want and not self.alertw:
+                sw, sh = self.screen()
+                self.alertw = self.wv.create_window(
+                    "Ders Sayacı · uyarı", url=UI_HTML, js_api=Api(self.eng, self, "alert"), width=440, height=230,
+                    x=(sw - 440) // 2, y=sh // 4, frameless=True, on_top=True, easy_drag=True, resizable=False,
+                    focus=False, background_color="#0e1116")
+                w = self.alertw
+                w.events.closed += lambda: self._forget("alertw", w)
+            elif not want and self.alertw:
+                w, self.alertw = self.alertw, None
+                try:
+                    w.destroy()
+                except Exception:
+                    pass
+
+
+def msgbox(text, title="Ders Sayacı"):
+    try:
+        ctypes.windll.user32.MessageBoxW(None, text, title, 0x40)
+    except Exception:
+        print(text)
 
 
 def main():
@@ -1369,24 +1450,33 @@ def main():
         print("Bu program sadece Windows'ta çalışır.")
         sys.exit(1)
     try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except Exception:
-        pass
-    try:  # görev çubuğunda Python değil kendi ikonumuz görünsün
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Samet.DersSayaci")
     except Exception:
         pass
     global _mutex
     _mutex = kernel32.CreateMutexW(None, False, "DersSayaci_TekKopya")
     if ctypes.get_last_error() == 183:
-        r = tk.Tk()
-        r.withdraw()
-        messagebox.showinfo("Ders Sayacı", "Ders Sayacı zaten açık.")
-        r.destroy()
+        msgbox("Ders Sayacı zaten açık.")
         return
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+    try:
+        import webview
+    except Exception:
+        msgbox("Arayüz kütüphanesi (pywebview) kurulu değil.\nKurulum klasöründeki KUR.bat'ı çalıştır.")
+        return
+    eng = Engine()
+    gui = Gui(eng, webview)
+    eng.ui = gui
+    gui.open_main()
+    eng.start()
+    try:
+        webview.start(gui="edgechromium", private_mode=False, storage_path=os.path.join(APP_DIR, "webview"),
+                      icon=ICON if os.path.exists(ICON) else None)
+    except Exception:
+        log_error("webview.start")
+        msgbox(f"Pencere açılamadı. Ayrıntı: {LOG_FILE}\n"
+               "Microsoft Edge WebView2 Runtime kurulu olmalı (Windows 10/11'de genelde vardır).")
+    finally:
+        eng.shutdown()
 
 
 if __name__ == "__main__":

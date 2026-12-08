@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ders Sayacı</title>
+<style>
+:root {
+  --ink: #121828;        /* arka plan: gece mürekkebi */
+  --ink-2: #19213a;      /* yüzeyler */
+  --ink-3: #232d4b;      /* çizgiler, iz */
+  --paper: #e9ecf5;      /* metin */
+  --dim: #8f9ab8;        /* ikincil metin */
+  --lamp: #f5b14c;       /* odak: masa lambası */
+  --tide: #5ec8b8;       /* mola */
+  --coral: #f0646a;      /* uyarı */
+  --slate: #6b7796;      /* durgun */
+  --idle: #e08a3c;
+  --accent: var(--slate);
+  --digits: "Bahnschrift", "DIN Alternate", "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+body[data-kind="on"]    { --accent: var(--lamp); }
+body[data-kind="break"] { --accent: var(--tide); }
+body[data-kind="phone"] { --accent: var(--coral); }
+body[data-kind="idle"]  { --accent: var(--idle); }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  background: var(--ink); color: var(--paper); font: 14px/1.5 var(--text);
+  -webkit-font-smoothing: antialiased; overflow: hidden; user-select: none;
+}
+input, button, select { font: inherit; color: inherit; }
+button { cursor: pointer; }
+:focus-visible { outline: 2px solid var(--lamp); outline-offset: 2px; }
+.hidden { display: none !important; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+/* ---------- ana düzen */
+.app { display: grid; grid-template-columns: 84px 1fr; height: 100vh; }
+.rail {
+  background: var(--ink-2); border-right: 1px solid var(--ink-3);
+  display: flex; flex-direction: column; align-items: stretch; padding: 14px 8px; gap: 4px;
+}
+.rail button {
+  background: none; border: 0; border-radius: 10px; padding: 9px 4px 7px; color: var(--dim);
+  display: flex; flex-direction: column; align-items: center; gap: 4px; font-size: 11.5px;
+}
+.rail button svg { width: 22px; height: 22px; }
+.rail button:hover { color: var(--paper); background: rgba(255,255,255,.03); }
+.rail button[aria-current="page"] { color: var(--paper); background: var(--ink-3); }
+.rail button[aria-current="page"] svg { color: var(--lamp); }
+.rail .spacer { flex: 1; }
+.ico { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+main { overflow-y: auto; padding: 26px 34px 40px; position: relative; }
+main::-webkit-scrollbar { width: 10px; }
+main::-webkit-scrollbar-thumb { background: var(--ink-3); border-radius: 5px; border: 3px solid var(--ink); }
+h1 { font: 600 22px/1.2 var(--text); margin: 0 0 4px; letter-spacing: -.01em; }
+h2 { font: 600 15px/1.3 var(--text); margin: 26px 0 10px; }
+.lede { color: var(--dim); margin: 0 0 18px; max-width: 64ch; }
+.muted { color: var(--dim); }
+.small { font-size: 12.5px; }
+
+/* ---------- düğmeler */
+.btn {
+  border: 1px solid var(--ink-3); background: var(--ink-2); border-radius: 999px;
+  padding: 8px 16px; color: var(--paper); transition: border-color .15s, background .15s;
+}
+.btn:hover { border-color: var(--slate); }
+.btn.primary { background: var(--accent); border-color: transparent; color: #141a2b; font-weight: 600; min-width: 132px; }
+.btn.primary:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: .4; cursor: default; }
+.btn.danger:hover { border-color: var(--coral); color: var(--coral); }
+.iconbtn { background: none; border: 0; color: var(--dim); padding: 6px; border-radius: 8px; }
+.iconbtn:hover { color: var(--coral); background: rgba(240,100,106,.08); }
+
+/* ---------- sayaç sayfası */
+.timer { display: grid; grid-template-columns: 1fr 260px; gap: 34px; min-height: calc(100vh - 66px); }
+.dial-col { display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.seg { display: inline-flex; background: var(--ink-2); border: 1px solid var(--ink-3); border-radius: 999px; padding: 3px; }
+.seg button { border: 0; background: none; color: var(--dim); padding: 6px 16px; border-radius: 999px; }
+.seg button[aria-pressed="true"] { background: var(--ink-3); color: var(--paper); }
+.seg-note { color: var(--dim); font-size: 12.5px; margin-top: 8px; min-height: 19px; }
+
+.dial { position: relative; width: min(52vh, 380px); aspect-ratio: 1; margin: 14px 0 6px; }
+.dial svg { width: 100%; height: 100%; overflow: visible; }
+.dial .tick { stroke: var(--ink-3); stroke-width: 2; }
+.dial .tick.major { stroke: #34406a; stroke-width: 2.5; }
+.dial .tick.lit { stroke: var(--accent); }
+.dial .track { stroke: var(--ink-2); }
+.dial .arc { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset .5s linear, stroke .3s;
+  filter: drop-shadow(0 0 10px color-mix(in srgb, var(--accent) 55%, transparent)); }
+.dial-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.digits { font-family: var(--digits); font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+#big { font-size: clamp(48px, 10vh, 78px); line-height: 1; }
+#sub { color: var(--dim); font-size: 15px; margin-top: 8px; }
+.cycle-dots { display: flex; gap: 7px; margin-top: 12px; min-height: 9px; }
+.cycle-dots i { width: 9px; height: 9px; border-radius: 50%; border: 1.5px solid var(--slate); }
+.cycle-dots i.done { background: var(--lamp); border-color: var(--lamp); }
+.cycle-dots i.now { border-color: var(--lamp); }
+
+.status { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 600; margin-top: 6px; }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
+body[data-kind="on"] .dot { animation: breathe 2.4s ease-in-out infinite; }
+@keyframes breathe { 50% { box-shadow: 0 0 0 6px color-mix(in srgb, var(--accent) 18%, transparent); } }
+.info { color: var(--dim); font-size: 12.5px; max-width: 520px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-height: 19px; margin-top: 2px; }
+.controls { display: flex; gap: 8px; margin-top: 18px; flex-wrap: wrap; justify-content: center; }
+
+.side { border-left: 1px solid var(--ink-3); padding-left: 26px; display: flex; flex-direction: column; justify-content: center; gap: 22px; }
+.stat .label { color: var(--dim); font-size: 12.5px; }
+.stat .value { font: 600 30px/1.15 var(--digits); font-variant-numeric: tabular-nums; }
+.stat .value.sm { font-size: 22px; }
+.bar { height: 6px; background: var(--ink-3); border-radius: 3px; overflow: hidden; margin-top: 8px; }
+.bar > span { display: block; height: 100%; background: var(--lamp); border-radius: 3px; transition: width .6s; }
+.tomatoes { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; min-height: 12px; }
+.tomatoes i { width: 12px; height: 12px; border-radius: 50%; background: var(--lamp); }
+.watch { font-size: 12.5px; color: var(--dim); display: grid; gap: 6px; }
+.watch b { color: var(--paper); font-weight: 600; }
+.keys { font-size: 12px; color: var(--dim); line-height: 1.8; }
+kbd { font: 11.5px var(--text); background: var(--ink-2); border: 1px solid var(--ink-3); border-bottom-width: 2px; border-radius: 5px; padding: 0 5px; color: var(--paper); }
+
+/* ---------- listeler / tablolar */
+.rows { border-top: 1px solid var(--ink-3); }
+.row { display: grid; align-items: center; gap: 12px; padding: 10px 4px; border-bottom: 1px solid var(--ink-3); }
+.row.win { grid-template-columns: 130px 1fr auto; }
+.row.rule { grid-template-columns: 150px 1fr 96px 34px; }
+.exe { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chips { display: flex; gap: 6px; }
+.chip { border: 1px solid var(--ink-3); background: none; color: var(--dim); border-radius: 999px; padding: 4px 12px; font-size: 12.5px; }
+.chip:hover { color: var(--paper); border-color: var(--slate); }
+.chip[aria-pressed="true"] { background: color-mix(in srgb, var(--lamp) 16%, transparent); border-color: var(--lamp); color: var(--lamp); }
+.field { background: var(--ink-2); border: 1px solid var(--ink-3); border-radius: 8px; padding: 7px 10px; width: 100%; outline: none; }
+.field:focus { border-color: var(--lamp); }
+.field::placeholder { color: #59647f; }
+.add { display: grid; grid-template-columns: 150px 1fr auto; gap: 10px; margin-top: 14px; }
+.empty { color: var(--dim); padding: 28px 4px; }
+.toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+
+/* ---------- ayar formları */
+.group { max-width: 640px; }
+.setting { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; padding: 12px 0; border-bottom: 1px solid var(--ink-3); }
+.setting .hint { color: var(--dim); font-size: 12.5px; }
+.num { width: 84px; text-align: right; }
+.unit { color: var(--dim); font-size: 12.5px; margin-left: 8px; display: inline-block; min-width: 78px; }
+.switch { position: relative; width: 42px; height: 24px; }
+.switch input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; z-index: 1; }
+.switch span { position: absolute; inset: 0; background: var(--ink-3); border-radius: 999px; transition: background .15s; }
+.switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--paper); transition: transform .15s; }
+.switch input:checked + span { background: var(--lamp); }
+.switch input:checked + span::after { transform: translateX(18px); background: #141a2b; }
+.switch input:focus-visible + span { outline: 2px solid var(--lamp); outline-offset: 2px; }
+.choice { display: grid; gap: 8px; margin: 10px 0 4px; }
+.choice label { display: grid; grid-template-columns: 20px 1fr; gap: 10px; padding: 12px 14px; border: 1px solid var(--ink-3); border-radius: 10px; cursor: pointer; }
+.choice label:has(input:checked) { border-color: var(--lamp); background: color-mix(in srgb, var(--lamp) 7%, transparent); }
+.choice input { accent-color: var(--lamp); margin-top: 3px; }
+.choice b { font-weight: 600; display: block; }
+.statusline { max-width: 640px; margin: 14px 0; padding: 10px 14px; border-left: 3px solid var(--lamp); background: var(--ink-2); border-radius: 0 8px 8px 0; }
+.steps { padding-left: 20px; max-width: 64ch; }
+.steps li { margin: 6px 0; }
+.note { color: var(--dim); font-size: 12.5px; max-width: 64ch; }
+code.addr { font: 12.5px Consolas, monospace; background: var(--ink-2); padding: 2px 6px; border-radius: 5px; user-select: text; }
+.btnrow { display: flex; gap: 8px; flex-wrap: wrap; margin: 14px 0; }
+
+/* ---------- istatistik */
+.kpis { display: flex; gap: 40px; flex-wrap: wrap; margin: 6px 0 8px; }
+.week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 14px; height: 210px; align-items: end; position: relative; margin-top: 8px; max-width: 640px; }
+.week .goal-line { position: absolute; left: 0; right: 0; border-top: 1px dashed var(--slate); pointer-events: none; }
+.week .goal-line span { position: absolute; right: 0; top: -19px; font-size: 11.5px; color: var(--dim); }
+.day { display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
+.day .col { width: 100%; max-width: 44px; background: var(--ink-3); border-radius: 6px 6px 2px 2px; min-height: 3px; }
+.day .col.hit { background: var(--lamp); }
+.day.today .lbl { color: var(--paper); font-weight: 600; }
+.day .lbl { font-size: 12px; color: var(--dim); }
+.day .val { font: 12px var(--digits); color: var(--dim); }
+.breakdown .row { grid-template-columns: 1fr 160px 78px; }
+.breakdown .bar { margin: 0; }
+.breakdown .t { text-align: right; font-family: var(--digits); }
+
+/* ---------- bildirim */
+.toast { position: fixed; left: 50%; bottom: 22px; transform: translate(-50%, 20px); opacity: 0;
+  background: var(--paper); color: #141a2b; padding: 9px 18px; border-radius: 999px; font-weight: 600;
+  transition: opacity .2s, transform .2s; pointer-events: none; max-width: 80vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-left: 42px; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* ---------- mini sayaç */
+body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
+.mini { height: 100vh; display: flex; align-items: center; gap: 12px; padding: 0 14px; border: 1px solid var(--ink-3); border-left: 4px solid var(--accent); }
+.mini .digits { font-size: 30px; line-height: 1; }
+.mini .msub { color: var(--dim); font-size: 11.5px; line-height: 1.25; }
+.mini .mtext { min-width: 0; flex: 1; }
+.mini .msub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mini .acts { display: flex; align-items: center; gap: 2px; }
+.mini .acts .ghost { opacity: 0; transition: opacity .15s; }
+.mini:hover .acts .ghost { opacity: 1; }
+.addpage { border: 1px solid var(--lamp); background: none; color: var(--lamp); border-radius: 999px;
+  padding: 4px 11px; font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+.addpage:hover { background: color-mix(in srgb, var(--lamp) 14%, transparent); }
+.addpage.on { border-color: var(--ink-3); color: var(--dim); font-weight: 400; }
+.addpage.on:hover { border-color: var(--coral); color: var(--coral); background: none; }
+.addpage:disabled { opacity: .35; cursor: default; }
+.here { display: flex; align-items: center; gap: 10px; justify-content: center; margin-top: 4px; max-width: 560px; min-height: 30px; }
+.here .info { margin: 0; }
+.mini .acts .ghost { background: none; border: 0; color: var(--dim); padding: 5px; border-radius: 6px; }
+.mini .acts .ghost:hover { color: var(--paper); background: var(--ink-3); }
+.mini .acts svg { width: 16px; height: 16px; }
+
+/* ---------- uyarı penceresi */
+.alert { height: 100vh; display: flex; flex-direction: column; padding: 22px 24px 18px; border: 1px solid var(--ink-3); border-top: 4px solid var(--coral); }
+.alert[data-kind="break"] { border-top-color: var(--tide); }
+.alert[data-kind="work"] { border-top-color: var(--lamp); }
+.alert h3 { font: 600 20px/1.25 var(--text); margin: 0 0 8px; }
+.alert p { color: var(--dim); margin: 0; font-size: 14px; }
+.alert .btnrow { margin: auto 0 0; justify-content: flex-end; }
+.alert .btn.primary { --accent: var(--coral); min-width: 0; }
+.alert[data-kind="break"] .btn.primary { --accent: var(--tide); }
+.alert[data-kind="work"] .btn.primary { --accent: var(--lamp); }
+
+@media (max-width: 900px) {
+  .timer { grid-template-columns: 1fr; }
+  .side { border-left: 0; padding-left: 0; border-top: 1px solid var(--ink-3); padding-top: 20px; }
+}
+</style>
+</head>
+<body data-view="main" data-kind="off">
+
+<!-- ================= ANA PENCERE ================= -->
+<div class="app" id="mainView">
+  <nav class="rail" aria-label="Sayfalar">
+    <button data-page="timer" aria-current="page">
+      <svg class="ico" viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 13V9M9.5 2.5h5"/></svg>Sayaç</button>
+    <button data-page="rules">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></svg>Liste</button>
+    <button data-page="windows">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/></svg>Pencereler</button>
+    <button data-page="camera">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><circle cx="12" cy="13.5" r="3.5"/><path d="M8.5 7l1.5-3h4l1.5 3"/></svg>Kamera</button>
+    <button data-page="phone">
+      <svg class="ico" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18h2"/></svg>Telefon</button>
+    <button data-page="stats">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M3 20h18M6 20v-8M12 20V5M18 20v-5"/></svg>İstatistik</button>
+    <div class="spacer"></div>
+    <button data-page="settings">
+      <svg class="ico" viewBox="0 0 24 24"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg>Ayarlar</button>
+  </nav>
+
+  <main>
+    <!-- ---------- Sayaç ---------- -->
+    <section data-page="timer" class="timer">
+      <div class="dial-col">
+        <div class="seg" role="group" aria-label="Mod">
+          <button data-mode="serbest">Serbest</button>
+          <button data-mode="pomodoro">Pomodoro</button>
+          <button data-mode="ozel">Özel</button>
+        </div>
+        <div class="seg-note" id="modeNote"></div>
+        <div class="dial">
+          <svg viewBox="0 0 400 400" aria-hidden="true">
+            <g id="ticks"></g>
+            <circle class="track" cx="200" cy="200" r="160" fill="none" stroke-width="10"/>
+            <circle class="arc" id="arc" cx="200" cy="200" r="160" fill="none" stroke-width="10"
+                    transform="rotate(-90 200 200)" stroke-dasharray="1005.3" stroke-dashoffset="1005.3"/>
+          </svg>
+          <div class="dial-center">
+            <div id="big" class="digits">0:00:00</div>
+            <div id="sub">Bugün</div>
+            <div class="cycle-dots" id="cycleDots"></div>
+          </div>
+        </div>
+        <div class="status"><span class="dot"></span><span id="stateText">Başlıyor…</span></div>
+        <div class="here">
+          <div class="info" id="info"></div>
+          <button class="addpage hidden" id="addPage"></button>
+        </div>
+        <div class="controls">
+          <button class="btn primary" id="runBtn">Durdur</button>
+          <button class="btn" id="skipBtn">Atla</button>
+          <button class="btn" id="extBtn">+5 dk</button>
+          <button class="btn" id="miniBtn">Mini sayaç</button>
+        </div>
+      </div>
+
+      <aside class="side">
+        <div class="stat">
+          <div class="label">Bugün çalışılan</div>
+          <div class="value" id="today">0:00:00</div>
+          <div class="bar"><span id="goalBar" style="width:0"></span></div>
+          <div class="label" id="goalText" style="margin-top:6px"></div>
+        </div>
+        <div class="stat">
+          <div class="label">Bu oturum</div>
+          <div class="value sm" id="session">0:00:00</div>
+        </div>
+        <div class="stat">
+          <div class="label" id="pomoLabel">Bugün biten odak turları</div>
+          <div class="tomatoes" id="tomatoes"></div>
+        </div>
+        <div class="watch">
+          <div>Kamera: <b id="camLine">kapalı</b></div>
+          <div>Telefon: <b id="phoneLine">kapalı</b></div>
+        </div>
+        <div class="keys">
+          <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F8</kbd> bu sayfayı ekle<br>
+          <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F9</kbd> bu uygulamayı ekle<br>
+          <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>F10</kbd> durdur / devam
+        </div>
+      </aside>
+    </section>
+
+    <!-- ---------- Liste ---------- -->
+    <section data-page="rules" class="hidden">
+      <h1>Çalışma listesi</h1>
+      <p class="lede">Sayaç sadece bu listedeki pencerelerde sayar. Başlıkta geçen kısmı boş bırakırsan programın tamamı sayılır. Program yerine <code class="addr">*</code> yazarsan, başlığında o kelime geçen her pencere sayılır.</p>
+      <div class="rows" id="ruleRows"></div>
+      <div class="add">
+        <input class="field" id="newExe" placeholder="opera.exe">
+        <input class="field" id="newKw" placeholder="Başlıkta geçen (boş = programın tamamı)">
+        <button class="btn" id="addRule">Ekle</button>
+      </div>
+      <p class="note" style="margin-top:16px">Video açıkken, klavyeye ve fareye dokunmasan da süre saymaya devam eder. Ders videoları için aç.</p>
+    </section>
+
+    <!-- ---------- Pencereler ---------- -->
+    <section data-page="windows" class="hidden">
+      <div class="toolbar">
+        <div>
+          <h1>Açık pencereler</h1>
+          <p class="lede" style="margin:0">Çalıştığın pencereyi işaretle. Tarayıcıda sadece o an açık olan sekme görünür.</p>
+        </div>
+        <button class="btn" id="refreshWins">Yenile</button>
+      </div>
+      <div class="rows" id="winRows"></div>
+    </section>
+
+    <!-- ---------- Kamera ---------- -->
+    <section data-page="camera" class="hidden">
+      <h1>Kamera kontrolü</h1>
+      <p class="lede">Sayaç sayarken ara ara birkaç saniye kameraya bakar. Elinde telefon görürse ya da masada değilsen o kontrolün süresini geri alır ve uyarır. Görüntü hiçbir yere kaydedilmez.</p>
+      <div class="group">
+        <div class="setting"><div>Kamerayla kontrol et<div class="hint" id="camReady"></div></div>
+          <label class="switch"><input type="checkbox" data-key="cam_on"><span></span></label></div>
+        <div class="choice">
+          <label><input type="radio" name="cam_mode" value="telefon" data-key="cam_mode"><span><b>Sadece telefon görürse dur</b><span class="muted small">Deftere, kitaba eğilmek sorun değil. Önerilen.</span></span></label>
+          <label><input type="radio" name="cam_mode" value="aci" data-key="cam_mode"><span><b>Ekrana bakmadığım her an dur</b><span class="muted small">Kafa açısına da bakar. Önce kalibre etmen gerekir.</span></span></label>
+        </div>
+        <div class="setting"><div>Kontrol sıklığı</div><div><input class="field num" type="number" data-key="cam_every"><span class="unit">dakikada bir</span></div></div>
+        <div class="setting"><div>Her kontrolün süresi</div><div><input class="field num" type="number" data-key="cam_secs"><span class="unit">saniye</span></div></div>
+        <div class="setting"><div>Tolerans<div class="hint">1 çok sıkı, 5 gevşek. Sadece kafa açısı modunda.</div></div><div><input class="field num" type="number" data-key="cam_tol"></div></div>
+        <div class="setting"><div>Kamera numarası<div class="hint">Genelde 0. Harici kamera kullanıyorsan 1 dene.</div></div><div><input class="field num" type="number" data-key="cam_idx"></div></div>
+      </div>
+      <div class="btnrow">
+        <button class="btn" data-act="cam_test">Canlı test</button>
+        <button class="btn" data-act="cam_check">Şimdi kontrol et</button>
+        <button class="btn" data-act="cam_calib">Kalibre et</button>
+      </div>
+      <div class="statusline" id="camStatus"></div>
+      <p class="note">Canlı testte telefonu eline al: kırmızı kutu telefonu bulduğunu, turuncu kutu emin olmadığını gösterir. Telefonu kameranın görmediği yerde tutarsan fark edemez, bunun için Telefon sayfasını kullan.</p>
+    </section>
+
+    <!-- ---------- Telefon ---------- -->
+    <section data-page="phone" class="hidden">
+      <h1>Telefon bağlantısı</h1>
+      <p class="lede">Telefonunun kilidini açtığın an sayaç durur, kilitleyince devam eder. Telefondan sadece ekranın ve kilidin durumu okunur.</p>
+      <div class="group">
+        <div class="setting"><div>Telefonun kilidi açılınca durdur</div>
+          <label class="switch"><input type="checkbox" data-key="phone_on"><span></span></label></div>
+        <div class="choice">
+          <label><input type="radio" name="phone_mode" value="adb" data-key="phone_mode"><span><b>USB kablosuyla</b><span class="muted small">Telefona uygulama kurmak gerekmez. Android.</span></span></label>
+          <label><input type="radio" name="phone_mode" value="http" data-key="phone_mode"><span><b>Wi-Fi üzerinden, MacroDroid ile</b><span class="muted small">Kablo gerekmez, telefona MacroDroid kurman gerekir.</span></span></label>
+        </div>
+      </div>
+      <div class="statusline" id="phoneStatus"></div>
+      <div id="adbHelp">
+        <h2>USB kurulumu (bir kere)</h2>
+        <ol class="steps">
+          <li>Telefonda Ayarlar, Telefon hakkında, Yapım numarası'na 7 kez dokun. Samsung'da Yazılım bilgileri'nin içinde.</li>
+          <li>Ayarlar, Geliştirici seçenekleri, USB hata ayıklama'yı aç.</li>
+          <li>Kabloyu tak. Telefonda çıkan soruda "Bu bilgisayara her zaman izin ver"i işaretleyip İzin ver'e dokun.</li>
+        </ol>
+      </div>
+      <div id="httpHelp" class="hidden">
+        <h2>MacroDroid kurulumu</h2>
+        <ol class="steps">
+          <li>Birinci makro: tetikleyici "Cihaz kilidi açıldı", eylem "HTTP İsteği (GET)": <code class="addr" id="urlOn"></code></li>
+          <li>İkinci makro: tetikleyici "Ekran kapalı", eylem "HTTP İsteği (GET)": <code class="addr" id="urlOff"></code></li>
+          <li>Telefon ve bilgisayar aynı Wi-Fi'da olmalı. Windows Güvenlik Duvarı sorarsa Özel ağlar'a izin ver.</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- ---------- İstatistik ---------- -->
+    <section data-page="stats" class="hidden">
+      <h1>İstatistik</h1>
+      <div class="kpis">
+        <div class="stat"><div class="label">Bugün</div><div class="value" id="kToday">0s 00dk</div></div>
+        <div class="stat"><div class="label">Son 7 gün</div><div class="value" id="kWeek">0s 00dk</div></div>
+        <div class="stat"><div class="label">Hedefi tutturduğun gün serisi</div><div class="value" id="kStreak">0</div></div>
+        <div class="stat"><div class="label">Bugün biten odak turu</div><div class="value" id="kPomos">0</div></div>
+      </div>
+      <h2>Son 7 gün</h2>
+      <div class="week" id="week"></div>
+      <h2>Bugün neye ne kadar</h2>
+      <div class="rows breakdown" id="breakdown"></div>
+    </section>
+
+    <!-- ---------- Ayarlar ---------- -->
+    <section data-page="settings" class="hidden">
+      <h1>Ayarlar</h1>
+      <div class="group">
+        <h2>Pomodoro</h2>
+        <div class="setting"><div>Odak süresi</div><div><input class="field num" type="number" data-key="pomo_work"><span class="unit">dk</span></div></div>
+        <div class="setting"><div>Kısa mola</div><div><input class="field num" type="number" data-key="pomo_short"><span class="unit">dk</span></div></div>
+        <div class="setting"><div>Uzun mola</div><div><input class="field num" type="number" data-key="pomo_long"><span class="unit">dk</span></div></div>
+        <div class="setting"><div>Uzun mola sıklığı</div><div><input class="field num" type="number" data-key="pomo_every"><span class="unit">turda bir</span></div></div>
+        <h2>Özel mod</h2>
+        <div class="setting"><div>Odak süresi<div class="hint">Örnek: 50 dk odak, 10 dk mola. Uzun mola yok.</div></div><div><input class="field num" type="number" data-key="cust_work"><span class="unit">dk</span></div></div>
+        <div class="setting"><div>Mola</div><div><input class="field num" type="number" data-key="cust_break"><span class="unit">dk</span></div></div>
+        <h2>Genel</h2>
+        <div class="setting"><div>Mola bitince odağı kendiliğinden başlat<div class="hint">Kapalıysa sayaç, sen Başla'ya basana kadar bekler.</div></div>
+          <label class="switch"><input type="checkbox" data-key="auto_next"><span></span></label></div>
+        <div class="setting"><div>Sesli uyarılar</div><label class="switch"><input type="checkbox" data-key="sound"><span></span></label></div>
+        <div class="setting"><div>Dokunmazsan dur<div class="hint">Klavye ve fare bu kadar süre kullanılmazsa sayaç durur.</div></div><div><input class="field num" type="number" data-key="idle_min"><span class="unit">dk</span></div></div>
+        <div class="setting"><div>Günlük hedef</div><div><input class="field num" type="number" data-key="goal_h"><span class="unit">saat</span></div></div>
+        <p class="note" style="margin-top:18px">Odak süresi sadece gerçekten çalışırken ilerler. Başka pencereye geçince, telefona bakınca ya da boşta kalınca bekler.</p>
+        <p class="note">Verilerin: <code class="addr" id="dataPath"></code></p>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<!-- ================= MİNİ ================= -->
+<div class="mini hidden" id="miniView">
+  <div class="mtext">
+    <div class="digits" id="mBig">0:00:00</div>
+    <div class="msub" id="mSub"></div>
+  </div>
+  <div class="acts">
+    <button class="addpage" id="mAdd" title="Az önce çalıştığın sayfayı listeye ekle"></button>
+    <button class="ghost" id="mRun" title="Durdur / devam"><svg class="ico" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg></button>
+    <button class="ghost" id="mClose" title="Mini sayacı kapat"><svg class="ico" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+  </div>
+</div>
+
+<!-- ================= UYARI ================= -->
+<div class="alert hidden" id="alertView">
+  <h3 id="aTitle"></h3>
+  <p id="aText"></p>
+  <div class="btnrow" id="aBtns"></div>
+</div>
+
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+let api = null, view = "main", page = "timer", lastFlash = -1, lastAlert = -1, S = null;
+const CIRC = 2 * Math.PI * 160;
+
+function hm(sec) { sec = Math.round(sec); return `${Math.floor(sec / 3600)}s ${String(Math.floor(sec % 3600 / 60)).padStart(2, "0")}dk`; }
+function el(tag, attrs = {}, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") e.className = v; else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v); else e.setAttribute(k, v);
+  }
+  kids.forEach(k => e.append(k));
+  return e;
+}
+
+/* ---------- kadran çizgileri (60 dakika çizgisi, ölçü aleti gibi) */
+function buildTicks() {
+  const g = $("#ticks");
+  for (let i = 0; i < 60; i++) {
+    const a = (i / 60) * 2 * Math.PI - Math.PI / 2, major = i % 5 === 0;
+    const r1 = 178, r2 = major ? 192 : 186;
+    const l = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    l.setAttribute("x1", 200 + r1 * Math.cos(a)); l.setAttribute("y1", 200 + r1 * Math.sin(a));
+    l.setAttribute("x2", 200 + r2 * Math.cos(a)); l.setAttribute("y2", 200 + r2 * Math.sin(a));
+    l.setAttribute("class", "tick" + (major ? " major" : ""));
+    g.append(l);
+  }
+}
+
+/* ---------- sayfalar */
+function go(p) {
+  page = p;
+  $$(".rail button").forEach(b => b.dataset.page === p ? b.setAttribute("aria-current", "page") : b.removeAttribute("aria-current"));
+  $$("main > section").forEach(s => s.classList.toggle("hidden", s.dataset.page !== p));
+  $("main").scrollTop = 0;
+  if (p === "rules") loadRules();
+  if (p === "windows") loadWindows();
+  if (p === "stats") loadStats();
+  if (["camera", "phone", "settings"].includes(p)) loadSettings();
+}
+
+/* ---------- durum (500 ms'de bir) */
+async function poll() {
+  try { S = await api.state(); } catch (e) { return; }
+  document.body.dataset.kind = S.kind;
+  if (view === "main") renderMain(S);
+  else if (view === "mini") renderMini(S);
+  else renderAlert(S);
+}
+
+function renderMain(s) {
+  $("#big").textContent = s.big;
+  $("#sub").textContent = s.sub;
+  $("#arc").style.strokeDashoffset = CIRC * (1 - Math.max(0, Math.min(1, s.pct)));
+  const lit = Math.round(s.pct * 60);
+  $$("#ticks line").forEach((l, i) => l.classList.toggle("lit", i < lit));
+  $("#stateText").textContent = s.state;
+  // ana penceredeyken "info" boş olur; o zaman son çalıştığın sayfayı göster
+  $("#info").textContent = s.info || (s.last ? `Son sayfa: ${s.last.exe} — ${s.last.title}` : "");
+  renderAddBtn($("#addPage"), s, false);
+  $$(".seg button").forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === s.mode));
+  const modeOn = s.mode !== "serbest";
+  $("#skipBtn").classList.toggle("hidden", !modeOn);
+  $("#extBtn").classList.toggle("hidden", !modeOn || s.phase !== "work");
+  $("#skipBtn").textContent = s.phase === "break" ? "Molayı atla" : "Molaya geç";
+  $("#runBtn").textContent = s.running ? "Durdur" : "Devam et";
+  $("#miniBtn").textContent = s.mini ? "Mini sayacı kapat" : "Mini sayaç";
+  const dots = $("#cycleDots"); dots.innerHTML = "";
+  if (s.mode === "pomodoro") {
+    const k = s.cycle % s.every;
+    for (let i = 0; i < s.every; i++) dots.append(el("i", { class: i < k ? "done" : (i === k && s.phase === "work" ? "now" : "") }));
+  }
+  $("#today").textContent = s.today;
+  $("#goalBar").style.width = (s.goal_pct * 100) + "%";
+  $("#goalText").textContent = s.goal_pct >= 1 ? `Günlük ${s.goal_h} saat hedefi tamam` : `Günlük hedef ${s.goal_h} saat, %${Math.floor(s.goal_pct * 100)}`;
+  $("#session").textContent = s.session;
+  const t = $("#tomatoes"); t.innerHTML = "";
+  for (let i = 0; i < Math.min(s.pomos, 24); i++) t.append(el("i"));
+  if (!s.pomos) t.append(el("span", { class: "muted small", text: "Henüz yok" }));
+  $("#camLine").textContent = !s.cam.on ? "kapalı" : s.cam.busy === "check" ? "kontrol ediliyor" :
+    s.cam.next != null ? `${Math.floor(s.cam.next / 60)}:${String(s.cam.next % 60).padStart(2, "0")} sonra kontrol` : "bekliyor";
+  $("#phoneLine").textContent = s.phone.on ? s.phone.status : "kapalı";
+  $("#camStatus").textContent = "Son kontrol: " + s.cam.status;
+  $("#phoneStatus").textContent = "Durum: " + s.phone.status;
+  if (s.flash && s.flash_id !== lastFlash) { lastFlash = s.flash_id; toast(s.flash); }
+}
+
+function renderAddBtn(btn, s, short) {
+  const lp = s.last;
+  btn.classList.remove("hidden");
+  btn.disabled = !lp;
+  btn.classList.toggle("on", !!(lp && lp.counted));
+  btn.textContent = !lp ? (short ? "+ Ekle" : "+ Bu sayfayı ekle") : lp.counted ? (lp.exact ? "Ekli ✓" : "Sayılıyor ✓") : (short ? "+ Ekle" : "+ Bu sayfayı ekle");
+  btn.title = !lp ? "Önce çalışacağın sayfaya geç" :
+    lp.counted ? (lp.exact ? `“${lp.title}” listede. Çıkarmak için tıkla.` : `Zaten sayılıyor: ${lp.by}`) :
+    `“${lp.title}” sayfasını listeye ekle`;
+}
+
+function renderMini(s) {
+  $("#mBig").textContent = s.big;
+  const base = s.mode === "serbest" ? s.state : `${s.sub}, ${s.state.toLowerCase()}`;
+  $("#mSub").textContent = s.flash || (s.last && !s.counting ? s.last.title : base);
+  renderAddBtn($("#mAdd"), s, true);
+  $("#mRun").innerHTML = s.running
+    ? '<svg class="ico" viewBox="0 0 24 24"><path d="M9 6v12M15 6v12"/></svg>'
+    : '<svg class="ico" viewBox="0 0 24 24"><path d="M8 5l11 7-11 7z"/></svg>';
+}
+
+function renderAlert(s) {
+  const a = s.alert;
+  if (!a) { $("#alertView").style.visibility = "hidden"; return; }
+  $("#alertView").style.visibility = "visible";
+  if (a.id === lastAlert) return;
+  lastAlert = a.id;
+  $("#alertView").dataset.kind = a.kind;
+  $("#aTitle").textContent = a.title;
+  $("#aText").textContent = a.text;
+  const box = $("#aBtns"); box.innerHTML = "";
+  a.buttons.forEach(([label, act], i) => box.append(el("button", {
+    class: "btn" + (i === a.buttons.length - 1 ? " primary" : ""), text: label,
+    onclick: () => api.action("alert", act).then(poll)
+  })));
+}
+
+let toastTimer = null;
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove("show"), 3200);
+}
+
+/* ---------- liste */
+async function loadRules() {
+  const rules = await api.rules(), box = $("#ruleRows"); box.innerHTML = "";
+  if (!rules.length) {
+    box.append(el("div", { class: "empty", text: "Liste boş. Çalıştığın sayfadayken Ctrl+Alt+F8'e bas ya da Pencereler sayfasından seç." }));
+    return;
+  }
+  rules.forEach((r, i) => {
+    const exe = el("input", { class: "field", value: r.exe, "aria-label": "Program" });
+    exe.addEventListener("change", () => api.rule_set(i, "exe", exe.value).then(loadRules));
+    const kw = el("input", { class: "field", value: r.kw, placeholder: "Programın tamamı", "aria-label": "Başlıkta geçen" });
+    kw.addEventListener("change", () => api.rule_set(i, "kw", kw.value));
+    const vid = el("button", { class: "chip", "aria-pressed": String(!!r.video), text: "Video", title: "Dokunmasan da say" });
+    vid.addEventListener("click", () => api.rule_set(i, "video", !r.video).then(loadRules));
+    const del = el("button", { class: "iconbtn", title: "Listeden çıkar", "aria-label": "Listeden çıkar" });
+    del.innerHTML = '<svg class="ico" viewBox="0 0 24 24" width="18" height="18"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>';
+    del.addEventListener("click", () => api.rule_del(i).then(loadRules));
+    box.append(el("div", { class: "row rule" }, exe, kw, vid, del));
+  });
+}
+
+/* ---------- pencereler */
+async function loadWindows() {
+  const box = $("#winRows"); box.innerHTML = "";
+  const wins = await api.windows();
+  if (!wins.length) { box.append(el("div", { class: "empty", text: "Açık pencere bulunamadı." })); return; }
+  wins.forEach(w => {
+    const page = el("button", { class: "chip", "aria-pressed": String(w.page), text: "Bu sayfa" });
+    const app = el("button", { class: "chip", "aria-pressed": String(w.app), text: "Tüm uygulama" });
+    page.addEventListener("click", () => api.toggle_window(w.exe, w.title, true).then(() => { poll(); loadWindows(); }));
+    app.addEventListener("click", () => api.toggle_window(w.exe, w.title, false).then(() => { poll(); loadWindows(); }));
+    box.append(el("div", { class: "row win" }, el("div", { class: "exe", text: w.exe, title: w.exe }),
+      el("div", { class: "title", text: w.title, title: w.title }), el("div", { class: "chips" }, page, app)));
+  });
+}
+
+/* ---------- istatistik */
+async function loadStats() {
+  const st = await api.stats();
+  const todaySec = st.week[st.week.length - 1].sec;
+  $("#kToday").textContent = hm(todaySec);
+  $("#kWeek").textContent = hm(st.week_total);
+  $("#kStreak").textContent = st.streak + (st.streak === 1 ? " gün" : " gün");
+  $("#kPomos").textContent = st.pomos_today;
+  const wk = $("#week"); wk.innerHTML = "";
+  const max = Math.max(st.goal_sec * 1.15, ...st.week.map(d => d.sec), 1);
+  const H = 150;
+  st.week.forEach(d => {
+    const col = el("div", { class: "col" + (d.sec >= st.goal_sec ? " hit" : ""), title: hm(d.sec) });
+    col.style.height = Math.max(3, H * d.sec / max) + "px";
+    wk.append(el("div", { class: "day" + (d.today ? " today" : "") },
+      el("div", { class: "val", text: d.sec ? hm(d.sec) : "" }), col, el("div", { class: "lbl", text: d.label })));
+  });
+  const line = el("div", { class: "goal-line" }, el("span", { text: "hedef" }));
+  line.style.bottom = (H * st.goal_sec / max + 37) + "px";
+  wk.append(line);
+  const bd = $("#breakdown"); bd.innerHTML = "";
+  if (!st.today.length) { bd.append(el("div", { class: "empty", text: "Bugün henüz sayılan süre yok." })); return; }
+  const top = st.today[0].sec;
+  st.today.forEach(r => {
+    const bar = el("div", { class: "bar" }, el("span")); bar.firstChild.style.width = (100 * r.sec / top) + "%";
+    bd.append(el("div", { class: "row" }, el("div", { class: "title", text: r.name, title: r.name }), bar, el("div", { class: "t", text: hm(r.sec) })));
+  });
+}
+
+/* ---------- ayarlar */
+async function loadSettings() {
+  const st = await api.settings();
+  $$("[data-key]").forEach(inp => {
+    const v = st[inp.dataset.key];
+    if (inp.type === "checkbox") inp.checked = !!v;
+    else if (inp.type === "radio") inp.checked = inp.value === v;
+    else inp.value = v;
+  });
+  $("#camReady").textContent = st.cam_ready ? "" : "Kamera kütüphanesi kurulu değil. KUR.bat'ı çalıştır.";
+  $("#urlOn").textContent = `http://${st.ip}:${st.port}/acik`;
+  $("#urlOff").textContent = `http://${st.ip}:${st.port}/kapali`;
+  $("#dataPath").textContent = st.data;
+  syncPhoneHelp(st.phone_mode);
+}
+function syncPhoneHelp(m) { $("#adbHelp").classList.toggle("hidden", m !== "adb"); $("#httpHelp").classList.toggle("hidden", m !== "http"); }
+
+function bindSettings() {
+  $$("[data-key]").forEach(inp => {
+    inp.addEventListener("change", async () => {
+      const key = inp.dataset.key;
+      const val = inp.type === "checkbox" ? inp.checked : inp.value;
+      if (inp.type === "radio" && !inp.checked) return;
+      const out = await api.set(key, val);
+      if (inp.type === "number" && out != null) inp.value = out;
+      if (key === "phone_mode") syncPhoneHelp(out);
+      poll();
+    });
+  });
+}
+
+/* ---------- başlangıç */
+async function init() {
+  api = window.pywebview.api;
+  view = await api.view();
+  document.body.dataset.view = view;
+  $("#mainView").classList.toggle("hidden", view !== "main");
+  $("#miniView").classList.toggle("hidden", view !== "mini");
+  $("#alertView").classList.toggle("hidden", view !== "alert");
+  if (view === "main") {
+    buildTicks();
+    $$(".rail button").forEach(b => b.addEventListener("click", () => go(b.dataset.page)));
+    $$(".seg button").forEach(b => b.addEventListener("click", () => api.set("mode", b.dataset.mode).then(poll)));
+    $("#runBtn").onclick = () => api.action("toggle_run").then(poll);
+    $("#skipBtn").onclick = () => api.action("skip").then(poll);
+    $("#extBtn").onclick = () => api.action("extend").then(poll);
+    $("#miniBtn").onclick = () => api.action("mini").then(() => setTimeout(poll, 400));
+    $("#refreshWins").onclick = loadWindows;
+    $("#addPage").onclick = () => api.action("add_page").then(poll);
+    $("#addRule").onclick = async () => {
+      if (!$("#newExe").value.trim()) { $("#newExe").focus(); return; }
+      await api.rule_add($("#newExe").value, $("#newKw").value);
+      $("#newExe").value = ""; $("#newKw").value = ""; loadRules();
+    };
+    $$("[data-act]").forEach(b => b.addEventListener("click", () => api.action(b.dataset.act).then(poll)));
+    bindSettings();
+    const notes = { serbest: "Sadece sayar, mola yok.", pomodoro: "", ozel: "" };
+    const updNote = async () => {
+      const st = await api.settings();
+      notes.pomodoro = `${st.pomo_work} dk odak, ${st.pomo_short} dk mola. ${st.pomo_every} turda bir ${st.pomo_long} dk uzun mola.`;
+      notes.ozel = `${st.cust_work} dk odak, ${st.cust_break} dk mola.`;
+    };
+    await updNote();
+    setInterval(() => { if (S) $("#modeNote").textContent = notes[S.mode]; }, 500);
+    $$('[data-key^="pomo_"], [data-key^="cust_"]').forEach(i => i.addEventListener("change", () => setTimeout(updNote, 100)));
+    document.addEventListener("keydown", e => { if (e.code === "Space" && page === "timer" && !/INPUT/.test(e.target.tagName)) { e.preventDefault(); $("#runBtn").click(); } });
+  } else if (view === "mini") {
+    $("#mRun").onclick = () => api.action("toggle_run").then(poll);
+    $("#mAdd").onclick = () => api.action("add_page").then(poll);
+    $("#mClose").onclick = () => api.action("mini");
+  }
+  poll();
+  setInterval(poll, 500);
+}
+if (window.pywebview && window.pywebview.api) init();
+else window.addEventListener("pywebviewready", init);
+</script>
+</body>
+</html>

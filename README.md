@@ -1,134 +1,156 @@
 # ⏱️ Ders Sayacı
 
-Bilgisayarda ders çalışırken **gerçekten çalıştığın süreyi** ölçen küçük bir Windows uygulaması.
+Bilgisayarda ders çalışırken **gerçekten çalıştığın süreyi** ölçen bir Windows uygulaması.
 
 Normal bir kronometre, YouTube'a kaydığında da saymaya devam eder. Ders Sayacı ise sadece senin "çalışma" diye işaretlediğin pencerelerde sayar: ders PDF'i, Moodle sekmesi, MATLAB… Başka bir şeye geçtiğin an durur, geri döndüğünde kaldığı yerden devam eder.
 
-İstersen kamerayla ara ara kontrol de eder: elinde telefon görürse sayacı durdurur ve seni uyarır. Deftere yazarken başını eğmen sorun değil, sadece telefona bakınca durur.
+Pomodoro gibi molalı modlarda da aynı mantık geçerli: 25 dakikalık odak, gerçekten çalıştığın 25 dakikadır. İstersen kamerayla ya da telefonunu bağlayarak telefona daldığında sayacı durdurur.
 
-<p align="center"><img src="ikon.png" width="96" alt="Ders Sayacı ikonu"></p>
+<p align="center"><img src="ekran/sayac.png" width="760" alt="Sayaç ekranı: Pomodoro modunda 14:28 kalan odak süresi, bugün çalışılan 2 saat 23 dakika"></p>
 
 ## Neler yapıyor?
 
 - **Sadece çalışma pencerelerinde sayar.** Bir programın tamamını (ör. PDF okuyucu) ya da tek bir tarayıcı sekmesini (ör. "Anten hafta 3") işaretleyebilirsin.
-- **Kısayolla tek tuşta işaretleme.** Çalıştığın sayfadayken `Ctrl+Alt+F8`'e basman yeterli.
-- **Boşta kalınca durur.** Birkaç dakika klavyeye ve fareye dokunmazsan sayaç durur. Ders videosu izlerken durmasın diye o sayfayı "video" olarak işaretleyebilirsin.
-- **Kamera kontrolü (isteğe bağlı).** Belirli aralıklarla birkaç saniye kameraya bakar. Elinde telefon görürse ya da masada değilsen o anın süresini geri alır ve uyarı verir.
-- **Telefon bağlantısı (isteğe bağlı).** Telefon USB kablosuyla bağlıyken kilidini açtığın an sayaç durur, kilitleyince devam eder.
-- **Günlük hedef ve istatistik.** Bugün neye ne kadar çalıştığını ve son 7 günü gösterir.
-- **Mini sayaç.** Ekranın köşesinde hep üstte duran küçük bir sayaç. Sayarken yeşil, durunca gri.
+- **Üç mod.**
+  - **Serbest:** sadece sayar.
+  - **Pomodoro:** 25 dk odak, 5 dk mola, 4 turda bir 15 dk uzun mola.
+  - **Özel:** kendi aralığın, mesela 50 dk odak ve 10 dk mola.
+- **Odak süresi sadece çalışırken ilerler.** Başka pencereye geçince, boşta kalınca ya da telefona bakınca bekler.
+- **Mini sayaç.** Ekranın köşesinde hep üstte duran küçük sayaç. Üstündeki **+ Ekle** tuşuyla, o an çalıştığın sayfayı tek tıkla listeye ekleyebilirsin.
+- **Kısayollar.** Çalıştığın sayfadayken `Ctrl+Alt+F8`'e basman yeterli.
+- **Kamera kontrolü (isteğe bağlı).** Ara ara birkaç saniye kameraya bakar. Elinde telefon görürse o anın süresini geri alır ve uyarır. Deftere eğilmek sorun değil.
+- **Telefon bağlantısı (isteğe bağlı).** Telefon USB kablosuyla bağlıyken kilidini açtığın an sayaç durur.
+- **İstatistik.** Bugün neye ne kadar çalıştığını, son 7 günü, biten odak turlarını ve hedefini kaç gün üst üste tutturduğunu gösterir.
+
+<p align="center"><img src="ekran/mini.png" width="300" alt="Mini sayaç: 14:29 ve + Ekle tuşu"></p>
 
 ## Kurulum
 
-Bilgisayarında **Python 3.8 veya üstü** kurulu olmalı. Yoksa [python.org](https://www.python.org/downloads/)'dan kur ve kurulumda **"Add python.exe to PATH"** kutusunu işaretle.
+Bilgisayarında **Python 3.9 veya üstü** kurulu olmalı. Yoksa [python.org](https://www.python.org/downloads/)'dan kur ve kurulumda **"Add python.exe to PATH"** kutusunu işaretle.
 
 1. Bu sayfada sağ üstteki **Code → Download ZIP** ile dosyaları indir ve zip'i çıkar.
 2. **`KUR.bat`** dosyasına çift tıkla.
 3. Bitti. Masaüstünde **Ders Sayacı** simgesi çıkar.
 
-`KUR.bat` şunları yapar: kamera için gereken `opencv-python` kütüphanesini kurar, programı `%LOCALAPPDATA%\Programs\DersSayaci` klasörüne kopyalar, masaüstüne ve Başlat menüsüne kısayol ekler. İstersen bilgisayar açılınca otomatik başlamasını da ayarlar.
+`KUR.bat` şunları yapar:
+- Arayüz için `pywebview`, kamera için `opencv-python` kütüphanelerini kurar.
+- Telefon bağlantısı için Google'ın `adb` aracını indirir.
+- Programı `%LOCALAPPDATA%\Programs\DersSayaci` klasörüne kopyalar.
+- Masaüstüne ve Başlat menüsüne kısayol ekler. İstersen bilgisayar açılınca otomatik başlamasını da ayarlar.
+
+Eski sürüm açıksa kapatıp günceller, verilerin silinmez.
 
 > Windows "bilinmeyen yayımcı" uyarısı verirse **Ek bilgi → Yine de çalıştır** de.
 
-Kurulum yapmadan denemek istersen `ders_sayaci.pyw` dosyasına çift tıklaman da yeterli. Bu durumda kamera özelliği için `pip install opencv-python` komutunu kendin çalıştırman gerekir.
+Arayüz Windows'un kendi Edge WebView2 motorunu kullanır. Windows 10 ve 11'de genelde zaten kuruludur.
 
 ## Kullanım
 
-### 1. Çalışma pencerelerini işaretle
+### 1. Çalışma sayfalarını işaretle
 
-İki yolu var:
+Üç yolu var:
 
-- **Kısayolla (en pratiği):** Çalışacağın sayfaya geç ve tuşa bas. Bip sesi gelir. Aynı tuşa tekrar basarsan listeden çıkar.
+- **Mini sayaçtan:** Çalıştığın sayfadayken mini sayaçtaki **+ Ekle**'ye bas. Sayfa listedeyse tuş **Ekli ✓** gösterir; tekrar basınca listeden çıkar.
+- **Kısayolla:** Çalışacağın sayfaya geç ve tuşa bas. Bip sesi gelir. Aynı tuşa tekrar basarsan listeden çıkar.
 
   | Kısayol | Ne yapar |
   |---|---|
   | `Ctrl+Alt+F8` | Bu sayfayı / sekmeyi ekler veya çıkarır |
   | `Ctrl+Alt+F9` | Bu programın tamamını ekler veya çıkarır |
-  | `Ctrl+Alt+F10` | Mola ver / devam et |
+  | `Ctrl+Alt+F10` | Durdurur / devam ettirir |
 
-- **Listeden:** "Açık pencereler" sekmesinde ☐ kutucuklarına tıkla. **Sayfa** sadece o sekme veya dosya demek, **Uygulama** programın tamamı demek.
+- **Listeden:** "Pencereler" sayfasında **Bu sayfa** ya da **Tüm uygulama**'ya tıkla.
 
-> 💡 Tarayıcıda sadece o an açık olan sekme görünür. Başka bir sekmeyi eklemek için o sekmeye geçip `Ctrl+Alt+F8`'e bas.
+> 💡 Tarayıcıda sadece o an açık olan sekme görünür. Başka bir sekmeyi eklemek için o sekmeye geç.
 
-### 2. Gerekirse ince ayar yap
+"Liste" sayfasında kayıtları düzenleyebilirsin:
 
-"Çalışma listesi" sekmesinde:
+- Başlığı sürekli değişen bir site için anahtar kelimeyi kısalt, mesela sadece `Moodle` yaz.
+- Program yerine `*` yazarsan, başlığında o kelime geçen **her pencere** sayılır. Mesela `*` + `Anten`.
+- **Video**'yu açarsan, o sayfada klavyeye ve fareye hiç dokunmasan da sayaç devam eder.
 
-- Bir satıra **çift tıklayarak** anahtar kelimeyi kısaltabilirsin. Mesela başlığı sürekli değişen bir site için sadece `Moodle` yaz.
-- Program adına `*` yazarsan, başlığında o kelime geçen **her pencere** sayılır. Mesela `*` + `Anten`.
-- **Video** kutusunu işaretlersen, o sayfada hiç dokunmasan da sayaç çalışmaya devam eder.
+### 2. Modunu seç
+
+Sayaç ekranının üstünden **Serbest**, **Pomodoro** ya da **Özel**'i seç. Süreleri **Ayarlar**'dan değiştirebilirsin.
+
+- Odak süresi bitince "Mola zamanı" uyarısı çıkar ve mola geri sayımı başlar.
+- Mola bitince sıradaki odak kendiliğinden başlar. İstersen Ayarlar'dan bunu kapatıp **Başla**'ya basmayı bekletebilirsin.
+- **Molaya geç** ve **Molayı atla** ile turu erken bitirebilirsin, **+5 dk** ile odağı uzatabilirsin.
+- Odak süresini değiştirirsen o ana kadar geçen süre korunur.
 
 ### 3. Kamera kontrolünü aç (isteğe bağlı)
 
-"Kamera" sekmesinde:
+"Kamera" sayfasında:
 
-1. **Canlı test**'e bas ve telefonu eline al. Telefonun etrafında kırmızı bir kutu ve "TELEFON GORULDU" yazısı çıkmalı.
-2. **Kamerayla kontrol et** kutusunu işaretle.
+1. **Canlı test**'e bas ve telefonu eline al. Telefonun etrafında kırmızı bir kutu çıkmalı.
+2. **Kamerayla kontrol et**'i aç.
 
 Varsayılan olarak 3 dakikada bir, 20 saniye boyunca bakar. Elinde telefon görürse ya da masada kimse yoksa:
 
-- o 20 saniye sayaçtan geri alınır,
+- o 20 saniye sayaçtan (ve odak süresinden) geri alınır,
 - sayaç durur ve bir uyarı çıkar,
-- telefonu bırakıp çalışmaya döndüğünde sayaç kendiliğinden devam eder.
-
-İki mod var:
+- telefonu bırakınca sayaç kendiliğinden devam eder.
 
 | Mod | Ne zaman durur |
 |---|---|
-| **Sadece telefon** (önerilen) | Görüntüde telefon varsa. Deftere eğilmek sorun değil. |
-| **Kafa açısı + telefon** | Ekrana bakmadığın her an. Önce **Kalibre et**'e basıp 5 saniye normal şekilde ekrana bakman gerekir. |
+| **Sadece telefon görürse** (önerilen) | Görüntüde telefon varsa. Deftere eğilmek sorun değil. |
+| **Ekrana bakmadığım her an** | Kafa açısına da bakar. Önce **Kalibre et**'e basıp 5 saniye normal şekilde ekrana bakman gerekir. |
 
 ### 4. Telefonu bağla (isteğe bağlı)
 
-Telefonu kameranın görmediği yerde tutsan bile yakalamak için. Telefonun kilidini açtığın an sayaç durur, kilitleyince devam eder. Phone Link telefonun ekran durumunu başka programlara vermediği için iki yol var.
+Telefonu kameranın görmediği yerde tutsan bile yakalamak için. Telefonun kilidini açtığın an sayaç durur, kilitleyince devam eder.
 
 **USB kablosuyla (önerilen, telefona uygulama kurmak gerekmez):**
 
-1. Telefonda **Ayarlar → Telefon hakkında → Yapım numarası**'na 7 kez dokun. Samsung'da bu, "Yazılım bilgileri" altında. Geliştirici seçenekleri açılır.
+1. Telefonda **Ayarlar → Telefon hakkında → Yapım numarası**'na 7 kez dokun. Samsung'da bu, "Yazılım bilgileri" altında.
 2. **Ayarlar → Geliştirici seçenekleri → USB hata ayıklama**'yı aç.
 3. Kabloyu tak. Telefonda çıkan soruda **Bu bilgisayara her zaman izin ver**'i işaretleyip **İzin ver** de.
-4. Uygulamada "Telefon" sekmesinde kutuyu işaretle. Durum satırında **bağlı ✔** görünce hazırsın.
+4. Uygulamada "Telefon" sayfasında anahtarı aç. Durum satırında **bağlı ✔** görünce hazırsın.
 
-Bilgisayar telefona 2 saniyede bir "ekranın ve kilidin açık mı?" diye sorar. Bunun için gereken `adb` aracını `KUR.bat` Google'ın resmi sitesinden indirir.
+**Wi-Fi üzerinden (MacroDroid ile):** Telefona MacroDroid kurup iki makro yaparsın. Birincisi "Cihaz kilidi açıldı" olunca, ikincisi "Ekran kapalı" olunca bir HTTP isteği gönderir. Gerekli adresler uygulamanın "Telefon" sayfasında yazıyor.
 
-**Wi-Fi üzerinden (MacroDroid ile):** Telefona MacroDroid kurup iki makro yaparsın. Birincisi "Cihaz kilidi açıldı" olunca bir HTTP isteği, ikincisi "Ekran kapalı" olunca başka bir HTTP isteği gönderir. Gerekli adresler uygulamanın "Telefon" sekmesinde yazıyor. Telefon ve bilgisayar aynı Wi-Fi'da olmalı.
+<p align="center"><img src="ekran/istatistik.png" width="760" alt="İstatistik ekranı: son 7 günün çubuk grafiği ve bugünün dağılımı"></p>
 
 ## Gizlilik
 
 - Kamera görüntüsü **hiçbir yere kaydedilmez ve gönderilmez.** Kareler anlık olarak işlenip atılır.
 - Kamera sadece kontrol sırasında açılır, o sırada kameranın ışığı yanar.
-- Telefondan sadece "ekran açık mı, kilitli mi" bilgisi okunur; mesajlarına, fotoğraflarına vb. bakılmaz. Hiçbir şey internete gönderilmez.
+- Telefondan sadece "ekran açık mı, kilitli mi" bilgisi okunur; mesajlarına ya da fotoğraflarına bakılmaz.
 - Tüm veriler senin bilgisayarında kalır: `%APPDATA%\DersSayaci\veri.json`
 
 ## Nasıl çalışıyor?
 
 Teknik merak edenler için:
 
-- **Pencere takibi:** Saniyede bir, Windows API ile öndeki pencerenin program adını ve başlığını okur. Tarayıcılar aktif sekmenin adını pencere başlığına yazdığı için sekme bazında ayırmak mümkün oluyor. Ek kütüphane gerekmez, sadece `ctypes` kullanılıyor.
+- **Pencere takibi:** Saniyede bir, Windows API ile öndeki pencerenin program adını ve başlığını okur. Tarayıcılar aktif sekmenin adını pencere başlığına yazdığı için sekme bazında ayırmak mümkün oluyor.
 - **Boşta kalma:** `GetLastInputInfo` ile son klavye veya fare hareketinden bu yana geçen süreye bakar.
+- **Arayüz:** Python tarafındaki motor saniyede bir çalışır. Arayüz (`ui/index.html`) [pywebview](https://pywebview.flowrl.com/) ile açılan pencerede durumu yarım saniyede bir okur. Mini sayaç ve uyarılar hep üstte duran ayrı pencerelerdir. Mini sayaç odağı çalmaz, bu yüzden tıklasan da çalıştığın sayfa öndeki pencere olarak kalır.
 - **Telefonu görme:** [NanoDet](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) adlı küçük bir nesne tanıma modeli (3.8 MB) her karede "kişi" ve "cep telefonu" arar. Kontrol karelerinin %30'unda telefon görünürse ya da karelerin yarısından fazlasında masada kimse yoksa sayaç durur.
 - **Kafa açısı (2. mod):** OpenCV'nin yüz bulucusu [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) yüzdeki 5 noktayı (gözler, burun, ağız köşeleri) bulur. Burnun gözlerle ağız arasındaki konumundan kafanın ne kadar eğildiği anlaşılır.
 - **Telefon (USB):** `adb` ile 2 saniyede bir `dumpsys power` ve `dumpsys window` çıktısına bakılır. Ekran açık ve kilit açıksa telefon kullanımda sayılır.
 - **Telefon (Wi-Fi):** Uygulama yerel ağda küçük bir web sunucusu açar (port 8765). MacroDroid `/acik` ya da `/kapali` adresine istek atınca sayaç durur ya da devam eder.
-- **Arayüz:** Python'un hazır gelen `tkinter` kütüphanesi.
 
 ## Sınırlamalar
 
 - Sadece **Windows** üzerinde çalışır.
 - Kamera telefonu ancak **görüntüdeyse** fark eder. Telefonu masanın altında tutarsan göremez; bunun için telefon bağlantısını kullan.
-- USB yolu sadece Android'de ve kablo takılıyken çalışır.
 - Hesap makinesi gibi telefona benzeyen şeyler bazen telefon sanılabilir.
 - Çok karanlık ortamda kamera seni göremeyebilir ve "masada değil" sayabilir.
+- USB yolu sadece Android'de ve kablo takılıyken çalışır.
 
 ## Dosyalar
 
 | Dosya | Ne işe yarar |
 |---|---|
-| `ders_sayaci.pyw` | Uygulamanın kendisi |
+| `ders_sayaci.pyw` | Uygulamanın motoru (pencere takibi, modlar, kamera, telefon) |
+| `ui/index.html` | Arayüz |
 | `KUR.bat` / `kur.ps1` | Tek tıkla kurulum |
 | `object_detection_nanodet_2022nov.onnx` | Telefon ve kişi tanıma modeli (OpenCV Zoo, NanoDet-Plus, Apache 2.0) |
 | `face_detection_yunet_2023mar.onnx` | Yüz bulma modeli (OpenCV Zoo, MIT lisansı) |
 | `ders_sayaci.ico`, `ikon.png` | Uygulama ikonu |
+| `ekran/` | README'deki ekran görüntüleri |
+
+Bir şey ters giderse ayrıntılar `%APPDATA%\DersSayaci\hata.log` dosyasına yazılır.
 
 ## Kaldırma
 

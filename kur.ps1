@@ -21,13 +21,21 @@ Write-Host "Python: $py"
 $pyw = Join-Path (Split-Path $py) "pythonw.exe"
 if (-not (Test-Path $pyw)) { $pyw = $py }
 
-& $py -c "import tkinter" 2>$null
+# 2) Arayüz kütüphanesi (pywebview, Windows'un kendi Edge WebView2 motorunu kullanır)
+& $py -c "import webview" 2>$null
 if ($LASTEXITCODE -ne 0) {
-  Write-Host "Python'da tkinter yok. Python kurulumunu 'Modify' ile açıp 'tcl/tk and IDLE' seçeneğini işaretle." -ForegroundColor Red
+  Write-Host "Arayüz kütüphanesi (pywebview) kuruluyor..."
+  & $py -m pip install --disable-pip-version-check pywebview
+  if ($LASTEXITCODE -ne 0) { & $py -m pip install --user --disable-pip-version-check pywebview }
+}
+& $py -c "import webview" 2>$null
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "HATA: pywebview kurulamadı, uygulama açılamaz. İnternet bağlantını kontrol edip KUR.bat'ı tekrar çalıştır." -ForegroundColor Red
   exit 1
 }
+Write-Host "pywebview tamam." -ForegroundColor Green
 
-# 2) Kamera kütüphanesi
+# 3) Kamera kütüphanesi
 & $py -c "import cv2; cv2.imshow" 2>$null
 if ($LASTEXITCODE -ne 0) {
   Write-Host "Kamera kütüphanesi (opencv-python) kuruluyor, 1-2 dakika sürebilir..."
@@ -41,7 +49,7 @@ if ($LASTEXITCODE -ne 0) {
   Write-Host "opencv tamam." -ForegroundColor Green
 }
 
-# 3) Açıksa eski sürümü kapat, dosyaları kalıcı yere kopyala
+# 4) Açıksa eski sürümü kapat, dosyaları kalıcı yere kopyala
 Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -like '*ders_sayaci.pyw*' } |
   ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -49,8 +57,10 @@ New-Item -ItemType Directory -Force -Path $dst | Out-Null
 foreach ($f in @("ders_sayaci.pyw", "face_detection_yunet_2023mar.onnx", "object_detection_nanodet_2022nov.onnx", "ders_sayaci.ico")) {
   Copy-Item (Join-Path $src $f) -Destination $dst -Force
 }
+New-Item -ItemType Directory -Force -Path (Join-Path $dst "ui") | Out-Null
+Copy-Item (Join-Path $src "ui\index.html") -Destination (Join-Path $dst "ui") -Force
 
-# 4) Telefon bağlantısı için adb (Google'ın resmi Android platform-tools paketi)
+# 5) Telefon bağlantısı için adb (Google'ın resmi Android platform-tools paketi)
 $adbLocal = Join-Path $dst "platform-tools\adb.exe"
 if (-not (Test-Path $adbLocal) -and -not (Get-Command adb -ErrorAction SilentlyContinue)) {
   Write-Host "Telefon bağlantısı için Android platform-tools (adb) indiriliyor (~10 MB)..."
@@ -67,7 +77,7 @@ if (-not (Test-Path $adbLocal) -and -not (Get-Command adb -ErrorAction SilentlyC
   }
 }
 
-# 5) Kısayollar
+# 6) Kısayollar
 $ws = New-Object -ComObject WScript.Shell
 function Make-Link($path) {
   $l = $ws.CreateShortcut($path)
