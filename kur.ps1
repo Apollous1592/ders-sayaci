@@ -49,6 +49,18 @@ if ($LASTEXITCODE -ne 0) {
   Write-Host "opencv tamam." -ForegroundColor Green
 }
 
+# 3b) Video algılama (Windows ses karıştırıcısını okur)
+& $py -c "import pycaw" 2>$null
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "Video algılama kütüphanesi (pycaw) kuruluyor..."
+  & $py -m pip install --disable-pip-version-check pycaw
+  if ($LASTEXITCODE -ne 0) { & $py -m pip install --user --disable-pip-version-check pycaw }
+}
+& $py -c "import pycaw" 2>$null
+if ($LASTEXITCODE -ne 0) {
+  Write-Host "UYARI: pycaw kurulamadı; videolar otomatik algılanmaz (Liste'deki Video düğmesi yine çalışır)." -ForegroundColor Yellow
+}
+
 # 4) Açıksa eski sürümü kapat, dosyaları kalıcı yere kopyala
 Get-CimInstance Win32_Process -Filter "Name='pythonw.exe' OR Name='python.exe'" -ErrorAction SilentlyContinue |
   Where-Object { $_.CommandLine -like '*ders_sayaci.pyw*' } |

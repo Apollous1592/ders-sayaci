@@ -16,6 +16,7 @@ Pomodoro gibi molalı modlarda da aynı mantık geçerli: 25 dakikalık odak, ge
   - **Pomodoro:** 25 dk odak, 5 dk mola, 4 turda bir 15 dk uzun mola.
   - **Özel:** kendi aralığın, mesela 50 dk odak ve 10 dk mola.
 - **Odak süresi sadece çalışırken ilerler.** Başka pencereye geçince, boşta kalınca ya da telefona bakınca bekler.
+- **Videoları kendisi anlar.** Çalıştığın sayfadan ses geliyorsa (ders videosu gibi) klavyeye dokunmasan da saymaya devam eder.
 - **Mini sayaç.** Ekranın köşesinde hep üstte duran küçük sayaç. Üstündeki **+ Ekle** tuşuyla, o an çalıştığın sayfayı tek tıkla listeye ekleyebilirsin.
 - **Kısayollar.** Çalıştığın sayfadayken `Ctrl+Alt+F8`'e basman yeterli.
 - **Kamera kontrolü (isteğe bağlı).** Ara ara birkaç saniye kameraya bakar. Elinde telefon görürse o anın süresini geri alır ve uyarır. Deftere eğilmek sorun değil.
@@ -33,7 +34,7 @@ Bilgisayarında **Python 3.9 veya üstü** kurulu olmalı. Yoksa [python.org](ht
 3. Bitti. Masaüstünde **Ders Sayacı** simgesi çıkar.
 
 `KUR.bat` şunları yapar:
-- Arayüz için `pywebview`, kamera için `opencv-python` kütüphanelerini kurar.
+- Arayüz için `pywebview`, kamera için `opencv-python`, video algılama için `pycaw` kütüphanelerini kurar.
 - Telefon bağlantısı için Google'ın `adb` aracını indirir.
 - Programı `%LOCALAPPDATA%\Programs\DersSayaci` klasörüne kopyalar.
 - Masaüstüne ve Başlat menüsüne kısayol ekler. İstersen bilgisayar açılınca otomatik başlamasını da ayarlar.
@@ -67,7 +68,7 @@ Arayüz Windows'un kendi Edge WebView2 motorunu kullanır. Windows 10 ve 11'de g
 
 - Başlığı sürekli değişen bir site için anahtar kelimeyi kısalt, mesela sadece `Moodle` yaz.
 - Program yerine `*` yazarsan, başlığında o kelime geçen **her pencere** sayılır. Mesela `*` + `Anten`.
-- **Video**'yu açarsan, o sayfada klavyeye ve fareye hiç dokunmasan da sayaç devam eder.
+- Sesli videolar kendiliğinden algılanır. **Video** düğmesini sadece sessiz videolar ya da sunumlar için aç; o zaman ses olmasa da sayar.
 
 ### 2. Modunu seç
 
@@ -124,6 +125,7 @@ Teknik merak edenler için:
 
 - **Pencere takibi:** Saniyede bir, Windows API ile öndeki pencerenin program adını ve başlığını okur. Tarayıcılar aktif sekmenin adını pencere başlığına yazdığı için sekme bazında ayırmak mümkün oluyor.
 - **Boşta kalma:** `GetLastInputInfo` ile son klavye veya fare hareketinden bu yana geçen süreye bakar.
+- **Video algılama:** [pycaw](https://github.com/AndreMiras/pycaw) ile Windows ses karıştırıcısındaki programların ses seviyesi saniyede bir okunur. Öndeki program son 8 saniye içinde ses çıkardıysa video oynuyor sayılır ve boşta kalma kuralı uygulanmaz.
 - **Arayüz:** Python tarafındaki motor saniyede bir çalışır. Arayüz (`ui/index.html`) [pywebview](https://pywebview.flowrl.com/) ile açılan pencerede durumu yarım saniyede bir okur. Mini sayaç ve uyarılar hep üstte duran ayrı pencerelerdir. Mini sayaç odağı çalmaz, bu yüzden tıklasan da çalıştığın sayfa öndeki pencere olarak kalır.
 - **Telefonu görme:** [NanoDet](https://github.com/opencv/opencv_zoo/tree/main/models/object_detection_nanodet) adlı küçük bir nesne tanıma modeli (3.8 MB) her karede "kişi" ve "cep telefonu" arar. Kontrol karelerinin %30'unda telefon görünürse ya da karelerin yarısından fazlasında masada kimse yoksa sayaç durur.
 - **Kafa açısı (2. mod):** OpenCV'nin yüz bulucusu [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet) yüzdeki 5 noktayı (gözler, burun, ağız köşeleri) bulur. Burnun gözlerle ağız arasındaki konumundan kafanın ne kadar eğildiği anlaşılır.
@@ -137,6 +139,7 @@ Teknik merak edenler için:
 - Hesap makinesi gibi telefona benzeyen şeyler bazen telefon sanılabilir.
 - Çok karanlık ortamda kamera seni göremeyebilir ve "masada değil" sayabilir.
 - USB yolu sadece Android'de ve kablo takılıyken çalışır.
+- Video algılama sesi programa göre ayırır, sekmeye göre değil. Çalıştığın sayfa Opera'dayken başka bir Opera sekmesinde müzik çalıyorsa, o da video sayılır.
 
 ## Dosyalar
 

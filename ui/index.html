@@ -319,7 +319,7 @@ body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
         <input class="field" id="newKw" placeholder="Başlıkta geçen (boş = programın tamamı)">
         <button class="btn" id="addRule">Ekle</button>
       </div>
-      <p class="note" style="margin-top:16px">Video açıkken, klavyeye ve fareye dokunmasan da süre saymaya devam eder. Ders videoları için aç.</p>
+      <p class="note" style="margin-top:16px">Sesli videolar kendiliğinden algılanır: o sayfadan ses geldiği sürece klavyeye ve fareye dokunmasan da sayar. Video düğmesini sadece sessiz videolar ya da sunumlar için aç; o zaman ses olmasa da sayar.</p>
     </section>
 
     <!-- ---------- Pencereler ---------- -->
@@ -422,6 +422,8 @@ body[data-view="mini"], body[data-view="alert"] { background: var(--ink-2); }
           <label class="switch"><input type="checkbox" data-key="auto_next"><span></span></label></div>
         <div class="setting"><div>Sesli uyarılar</div><label class="switch"><input type="checkbox" data-key="sound"><span></span></label></div>
         <div class="setting"><div>Dokunmazsan dur<div class="hint">Klavye ve fare bu kadar süre kullanılmazsa sayaç durur.</div></div><div><input class="field num" type="number" data-key="idle_min"><span class="unit">dk</span></div></div>
+        <div class="setting"><div>Video oynarken dokunmasan da say<div class="hint">Çalıştığın programdan ses geliyorsa (ders videosu gibi) boşta sayılmaz. Video durunca normal kural geçerli. <span id="mediaStatus"></span></div></div>
+          <label class="switch"><input type="checkbox" data-key="auto_video"><span></span></label></div>
         <div class="setting"><div>Günlük hedef</div><div><input class="field num" type="number" data-key="goal_h"><span class="unit">saat</span></div></div>
         <p class="note" style="margin-top:18px">Odak süresi sadece gerçekten çalışırken ilerler. Başka pencereye geçince, telefona bakınca ya da boşta kalınca bekler.</p>
         <p class="note">Verilerin: <code class="addr" id="dataPath"></code></p>
@@ -661,6 +663,7 @@ async function loadSettings() {
   $("#urlOn").textContent = `http://${st.ip}:${st.port}/acik`;
   $("#urlOff").textContent = `http://${st.ip}:${st.port}/kapali`;
   $("#dataPath").textContent = st.data;
+  $("#mediaStatus").textContent = st.media && st.media !== "çalışıyor" ? `(${st.media})` : "";
   syncPhoneHelp(st.phone_mode);
 }
 function syncPhoneHelp(m) { $("#adbHelp").classList.toggle("hidden", m !== "adb"); $("#httpHelp").classList.toggle("hidden", m !== "http"); }

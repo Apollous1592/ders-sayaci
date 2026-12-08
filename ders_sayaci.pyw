@@ -49,7 +49,8 @@ DEFAULT = {"rules": [], "idle_min": 3, "goal_h": 4, "days": {},
            "cam_mode": "telefon", "phone_on": False, "phone_mode": "adb", "phone_port": 8765,
            # modlar
            "mode": "serbest", "pomo_work": 25, "pomo_short": 5, "pomo_long": 15, "pomo_every": 4,
-           "cust_work": 50, "cust_break": 10, "auto_next": True, "sound": True, "pomos": {}}
+           "cust_work": 50, "cust_break": 10, "auto_next": True, "sound": True, "pomos": {},
+           "auto_video": True}
 GUNLER = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
 
 
@@ -514,6 +515,47 @@ def adb_poller(q, stop, interval=2.0):
         stop.wait(interval)
 
 
+# ----------------------------------------------------------------- video/ses algılama
+AUDIO_PEAK = 0.002     # bunun üstü "ses çıkıyor" sayılır
+AUDIO_HOLD = 8         # konuşmadaki kısa sessizlikler için: son sesten sonra bu kadar sn daha "oynuyor" say
+
+
+def media_poller(q, stop):
+    """Saniyede bir hangi programların ses çıkardığına bakar (Windows ses karıştırıcısındaki seviye).
+    Ders videosu oynarken tarayıcı ses çıkarır -> dokunmasan da sayılır."""
+    try:
+        import comtypes
+        from pycaw.pycaw import AudioUtilities
+        try:
+            from pycaw.pycaw import IAudioMeterInformation
+        except ImportError:
+            from pycaw.api.endpointvolume import IAudioMeterInformation
+    except Exception:
+        q.put(("media_err", "Video algılama için pycaw kurulu değil (KUR.bat'ı tekrar çalıştır)"))
+        return
+    try:
+        comtypes.CoInitialize()
+    except Exception:
+        pass
+    errors = 0
+    while not stop.wait(1.0):
+        playing = set()
+        try:
+            for ses in AudioUtilities.GetAllSessions():
+                proc = ses.Process
+                if proc is None:
+                    continue
+                meter = ses._ctl.QueryInterface(IAudioMeterInformation)
+                if meter.GetPeakValue() > AUDIO_PEAK:
+                    playing.add(proc.name().lower())
+            errors = 0
+        except Exception:
+            errors += 1
+            if errors in (1, 30):
+                log_error("media_poller")
+        q.put(("media", playing))
+
+
 # ----------------------------------------------------------------- Windows API
 if sys.platform == "win32":
     user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -644,7 +686,7 @@ def hotkey_worker(q):
 RANGES = {"idle_min": (1, 60), "goal_h": (1, 16), "pomo_work": (5, 120), "pomo_short": (1, 30),
           "pomo_long": (5, 60), "pomo_every": (2, 8), "cust_work": (5, 180), "cust_break": (1, 60),
           "cam_every": (1, 30), "cam_secs": (5, 60), "cam_tol": (1, 5), "cam_idx": (0, 4)}
-BOOLS = {"auto_next", "sound", "cam_on", "phone_on"}
+BOOLS = {"auto_next", "sound", "cam_on", "phone_on", "auto_video"}
 CHOICES = {"cam_mode": ("telefon", "aci"), "phone_mode": ("adb", "http"), "mode": ("serbest", "pomodoro", "ozel")}
 
 
@@ -693,7 +735,10 @@ class Engine:
         self.alert = None
         self.alert_seq = 0
         self.stop_ev = threading.Event()
+        self.audio_seen = {}            # exe -> son ses duyulan an
+        self.media_status = "bekleniyor"
         threading.Thread(target=hotkey_worker, args=(self.q,), daemon=True).start()
+        threading.Thread(target=media_poller, args=(self.q, self.stop_ev), daemon=True).start()
         self.start_phone()
 
     # ---------- döngü
@@ -731,6 +776,10 @@ class Engine:
             save_data(self.d)
         except Exception as e:
             self.flash(f"Kaydedilemedi: {e}", 6)
+
+    def playing(self, exe, now):
+        """Bu program son birkaç saniyede ses çıkardı mı? (video/ders kaydı oynuyor)"""
+        return now - self.audio_seen.get(exe, -1e9) < AUDIO_HOLD
 
     def today_total(self):
         return sum(self.d["days"].get(day_key(), {}).values())
@@ -1076,6 +1125,13 @@ class Engine:
             elif item[0] == "phone_err":
                 self.phone_status = item[1]
                 self.flash(item[1], 8)
+            elif item[0] == "media":
+                now = time.monotonic()
+                for exe in item[1]:
+                    self.audio_seen[exe] = now
+                self.media_status = "çalışıyor"
+            elif item[0] == "media_err":
+                self.media_status = item[1]
             elif item[0] == "fail":
                 self.flash("Kısayol tuşları alınamadı (başka bir program kullanıyor olabilir)", 8)
             elif item[1] == 3:
@@ -1123,7 +1179,8 @@ class Engine:
             r = match_rule(self.rules, fg[1], fg[2])
             if r is None:
                 text, kind = "Çalışma sayfası değil", "off"
-            elif idle_seconds() > self.d["idle_min"] * 60 and not r.get("video"):
+            elif (idle_seconds() > self.d["idle_min"] * 60 and not r.get("video")
+                  and not (self.d["auto_video"] and self.playing(fg[1], now))):
                 text, kind = f"{self.d['idle_min']} dk'dır dokunmadın — durdu", "idle"
             else:
                 day = self.d["days"].setdefault(today, {})
@@ -1132,6 +1189,8 @@ class Engine:
                 self.session += step
                 self.counting = True
                 text, kind = "Sayıyor", "on"
+                if self.d["auto_video"] and self.playing(fg[1], now):
+                    text = "Sayıyor, video oynuyor"
                 if self.mode_on() and self.phase == "work":
                     self.phase_left -= step
                     if self.phase_left <= 0:
@@ -1274,7 +1333,7 @@ class Api:
         with self._eng.lock:
             keys = list(RANGES) + list(BOOLS) + list(CHOICES)
             out = {k: self._eng.d[k] for k in keys}
-            out.update(ip=local_ip(), port=self._eng.d["phone_port"], data=DATA_FILE,
+            out.update(media=self._eng.media_status, ip=local_ip(), port=self._eng.d["phone_port"], data=DATA_FILE,
                        cam_ready=cv2 is not None, obj_model=os.path.exists(OBJ_MODEL))
             return out
 
